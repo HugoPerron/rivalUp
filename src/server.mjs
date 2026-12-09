@@ -1599,11 +1599,17 @@ const server = http.createServer(async (req, res) => {
       const filePath = path.resolve(PUBLIC_DIR, rel);
       if (!filePath.startsWith(PUBLIC_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
         const indexPath = path.join(PUBLIC_DIR, 'index.html');
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache, must-revalidate',
+        });
         return fs.createReadStream(indexPath).pipe(res);
       }
       const ext = path.extname(filePath).toLowerCase();
-      res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': 'no-cache, must-revalidate',
+      });
       return fs.createReadStream(filePath).pipe(res);
     }
 
