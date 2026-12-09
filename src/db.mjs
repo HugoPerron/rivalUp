@@ -188,25 +188,107 @@ export function openDatabase(dbPath) {
     );
   `);
 
-  // Safe backwards-compatible migrations for existing SQLite databases
-  addColumnSafe(db, 'habits', 'stretch_value REAL NOT NULL DEFAULT 0');
-  addColumnSafe(db, 'habits', "effective_from TEXT NOT NULL DEFAULT ''");
+  // Safe backwards-compatible migrations for existing v1/v2 SQLite databases
+  // match_config
+  addColumnSafe(db, 'match_config', "invite_code TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'match_config', 'season_num INTEGER NOT NULL DEFAULT 1');
+  addColumnSafe(db, 'match_config', "season_start_week TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'match_config', 'weekly_base_budget INTEGER NOT NULL DEFAULT 40');
+  addColumnSafe(db, 'match_config', 'transfer_window_open INTEGER NOT NULL DEFAULT 0');
+  addColumnSafe(db, 'match_config', "season_theme TEXT NOT NULL DEFAULT 'auto'");
+  addColumnSafe(db, 'match_config', "vapid_public_key TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'match_config', "vapid_private_key_pem TEXT NOT NULL DEFAULT ''");
+
+  // players
+  addColumnSafe(db, 'players', "color_id TEXT NOT NULL DEFAULT 'c_blue'");
+  addColumnSafe(db, 'players', "color TEXT NOT NULL DEFAULT '#3B82F6'");
+  addColumnSafe(db, 'players', "title_id TEXT NOT NULL DEFAULT 't_rookie'");
+  addColumnSafe(db, 'players', 'dewdrops INTEGER NOT NULL DEFAULT 0');
+  addColumnSafe(db, 'players', 'chest_keys INTEGER NOT NULL DEFAULT 0');
+  addColumnSafe(db, 'players', "last_chest_key_date TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'players', "placed_decor_json TEXT NOT NULL DEFAULT '[]'");
+  addColumnSafe(db, 'players', "chest_unlocks_json TEXT NOT NULL DEFAULT '[]'");
+  addColumnSafe(db, 'players', `owned_variants_json TEXT NOT NULL DEFAULT '["roof_default","bal_default","rock_default","wat_default"]'`);
+  addColumnSafe(db, 'players', `equipped_variants_json TEXT NOT NULL DEFAULT '{"roof":"roof_default","balloon":"bal_default","rock":"rock_default","water":"wat_default"}'`);
+  addColumnSafe(db, 'players', 'approved_season INTEGER NOT NULL DEFAULT 1');
   addColumnSafe(db, 'players', "avatar_loadout_json TEXT NOT NULL DEFAULT ''");
   addColumnSafe(db, 'players', "avatar_unlocks_json TEXT NOT NULL DEFAULT '[]'");
   addColumnSafe(db, 'players', 'completed_treks INTEGER NOT NULL DEFAULT 0');
   addColumnSafe(db, 'players', "summit_claimed_week TEXT NOT NULL DEFAULT ''");
   addColumnSafe(db, 'players', "personal_season_decor_json TEXT NOT NULL DEFAULT '[]'");
 
-  const cfg = db.prepare('SELECT id FROM match_config WHERE id = 1').get();
+  // habits
+  addColumnSafe(db, 'habits', "owner_id TEXT NOT NULL DEFAULT 'shared'");
+  addColumnSafe(db, 'habits', "emoji TEXT NOT NULL DEFAULT '⭐'");
+  addColumnSafe(db, 'habits', "accent TEXT NOT NULL DEFAULT '#3FB8FF'");
+  addColumnSafe(db, 'habits', "kind TEXT NOT NULL DEFAULT 'check'");
+  addColumnSafe(db, 'habits', "cadence TEXT NOT NULL DEFAULT 'daily'");
+  addColumnSafe(db, 'habits', 'target_count INTEGER NOT NULL DEFAULT 7');
+  addColumnSafe(db, 'habits', 'target_value REAL NOT NULL DEFAULT 1');
+  addColumnSafe(db, 'habits', 'stretch_value REAL NOT NULL DEFAULT 0');
+  addColumnSafe(db, 'habits', "unit TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'habits', 'difficulty INTEGER NOT NULL DEFAULT 1');
+  addColumnSafe(db, 'habits', 'active INTEGER NOT NULL DEFAULT 1');
+  addColumnSafe(db, 'habits', "approval_status TEXT NOT NULL DEFAULT 'approved'");
+  addColumnSafe(db, 'habits', 'proposed_by TEXT');
+  addColumnSafe(db, 'habits', "effective_from TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'habits', "created_at TEXT NOT NULL DEFAULT ''");
+
+  // checkins
+  addColumnSafe(db, 'checkins', "status TEXT NOT NULL DEFAULT 'completed'");
+  addColumnSafe(db, 'checkins', 'numeric_value REAL');
+  addColumnSafe(db, 'checkins', "note TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'checkins', "photo_url TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'checkins', "logged_at TEXT NOT NULL DEFAULT ''");
+
+  // weeks
+  addColumnSafe(db, 'weeks', 'season_num INTEGER NOT NULL DEFAULT 1');
+  addColumnSafe(db, 'weeks', 'week_in_season INTEGER NOT NULL DEFAULT 1');
+  addColumnSafe(db, 'weeks', "wager TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'weeks', 'wager_paid INTEGER NOT NULL DEFAULT 0');
+  addColumnSafe(db, 'weeks', "quest_id TEXT NOT NULL DEFAULT 'high_roller'");
+
+  // milestones (handles legacy v1 tables that used target_days/target_streak instead of target_weeks)
+  addColumnSafe(db, 'milestones', 'target_weeks INTEGER NOT NULL DEFAULT 2');
+  addColumnSafe(db, 'milestones', "title TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'milestones', "reward TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'milestones', 'claimed INTEGER NOT NULL DEFAULT 0');
+  try {
+    db.exec('UPDATE milestones SET target_weeks = MAX(1, CAST(ROUND(target_days / 7.0) AS INTEGER)) WHERE target_weeks = 2 AND target_days IS NOT NULL AND target_days > 0;');
+  } catch {}
+
+  // feed_events
+  addColumnSafe(db, 'feed_events', "target_id TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'feed_events', "habit_id TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'feed_events', "checkin_id TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'feed_events', "text TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'feed_events', "photo_url TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'feed_events', 'resolved INTEGER NOT NULL DEFAULT 0');
+  addColumnSafe(db, 'feed_events', "created_at TEXT NOT NULL DEFAULT ''");
+
+  const cfg = db.prepare('SELECT * FROM match_config WHERE id = 1').get();
   if (!cfg) {
     seedDemoData(db);
   } else {
+    // Backfill essential match_config fields on migrated legacy DBs
+    const currentWeek = getWeekStart(formatDateLocal(new Date()));
+    if (!cfg.season_start_week) {
+      db.prepare('UPDATE match_config SET season_start_week = ? WHERE id = 1').run(currentWeek);
+    }
+    if (!cfg.invite_code) {
+      db.prepare('UPDATE match_config SET invite_code = ? WHERE id = 1').run(`RIVAL-${crypto.randomBytes(3).toString('hex').toUpperCase()}`);
+    }
+    if (!cfg.vapid_public_key || !cfg.vapid_private_key_pem) {
+      const vapid = generateVapidKeys();
+      db.prepare('UPDATE match_config SET vapid_public_key = ?, vapid_private_key_pem = ? WHERE id = 1')
+        .run(vapid.publicKey, vapid.privateKeyPem);
+    }
     // Ensure duo_world row exists on migrated DBs
     const dw = db.prepare('SELECT id FROM duo_world WHERE id = 1').get();
     if (!dw) {
       db.prepare('INSERT INTO duo_world (id) VALUES (1)').run();
     }
-    // Ensure avatar loadouts exist on migrated DBs (very basic starter, all extras null)
+    // Ensure players p1 & p2 and avatar loadouts exist on migrated DBs
     for (const pid of ['p1', 'p2']) {
       const p = db.prepare('SELECT avatar_loadout_json FROM players WHERE id = ?').get(pid);
       if (p && !p.avatar_loadout_json) {
