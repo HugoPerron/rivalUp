@@ -550,7 +550,6 @@ export function seedFreshData(db, now = new Date()) {
   const autoSeason = getAutoSeasonForWeek(currentWeek);
 
   clearDynamicTables(db);
-  db.exec('DELETE FROM duo_world;');
 
   db.prepare(`
     UPDATE match_config
@@ -575,7 +574,7 @@ export function seedFreshData(db, now = new Date()) {
   }
 
   db.prepare(`
-    INSERT INTO duo_world (
+    INSERT OR REPLACE INTO duo_world (
       id, pause_active, pause_requested_by, paused_dates_json,
       bonus_duo_coins, spent_duo_coins, bonus_materials, spent_materials,
       rare_materials, spent_rare_materials, spent_keystones,

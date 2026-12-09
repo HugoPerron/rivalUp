@@ -159,13 +159,52 @@ function grantAvatarUnlock(playerId, itemId) {
   }
 }
 
+function getMatchConfig() {
+  let cfg = db.prepare('SELECT * FROM match_config WHERE id = 1').get();
+  if (!cfg) {
+    seedDemoData(db);
+    cfg = db.prepare('SELECT * FROM match_config WHERE id = 1').get();
+  }
+  return cfg;
+}
+
+function getDuoWorld() {
+  let dw = db.prepare('SELECT * FROM duo_world WHERE id = 1').get();
+  if (!dw) {
+    db.prepare('INSERT OR IGNORE INTO duo_world (id) VALUES (1)').run();
+    dw = db.prepare('SELECT * FROM duo_world WHERE id = 1').get();
+  }
+  return dw || {
+    id: 1,
+    pause_active: 0,
+    pause_requested_by: '',
+    paused_dates_json: '[]',
+    bonus_duo_coins: 0,
+    spent_duo_coins: 0,
+    bonus_materials: 0,
+    spent_materials: 0,
+    rare_materials: 0,
+    spent_rare_materials: 0,
+    spent_keystones: 0,
+    active_monument_id: 'm_lighthouse',
+    completed_monuments_json: '[]',
+    monument_progress_json: '{}',
+    shared_owned_decor_json: '["sd_campfire"]',
+    shared_placed_decor_json: '[]',
+    active_blessing_json: '',
+    weekly_duel_winner_id: '',
+    weekly_duel_week: '',
+    manual_crack_offset: 0,
+  };
+}
+
 function ensureCurrentWeekRow(now = new Date()) {
-  const cfg = db.prepare('SELECT * FROM match_config WHERE id = 1').get();
+  const cfg = getMatchConfig();
   const todayStr = formatDateLocal(now);
   const currentWeek = getWeekStart(todayStr);
 
   // Record today in paused_dates if Mutual Pause Pact is active
-  const dw = db.prepare('SELECT * FROM duo_world WHERE id = 1').get();
+  const dw = getDuoWorld();
   if (dw && dw.pause_active) {
     const paused = safeJsonParse(dw.paused_dates_json, []);
     if (!paused.includes(todayStr)) {
@@ -228,8 +267,8 @@ function ensureTemporaryIslandSession(now, currentWeek, autoSeason, duoSim, comp
 
 function buildState(now = new Date()) {
   ensureCurrentWeekRow(now);
-  const cfg = db.prepare('SELECT * FROM match_config WHERE id = 1').get();
-  const dw = db.prepare('SELECT * FROM duo_world WHERE id = 1').get();
+  const cfg = getMatchConfig();
+  const dw = getDuoWorld();
   const rawPlayers = db.prepare('SELECT * FROM players ORDER BY id ASC').all();
   const habits = db.prepare('SELECT * FROM habits WHERE active = 1 ORDER BY owner_id DESC, difficulty DESC, created_at ASC').all();
   const checkins = db.prepare('SELECT * FROM checkins ORDER BY date_str ASC, logged_at ASC').all();
@@ -823,7 +862,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/duo/pause') {
       const { playerId, action } = await readJsonBody(req);
       if (!['p1', 'p2'].includes(playerId)) return sendJson(res, 400, { error: 'Invalid playerId' });
-      const dw = db.prepare('SELECT * FROM duo_world WHERE id = 1').get();
+      const dw = getDuoWorld();
       const todayStr = formatDateLocal(new Date());
 
       if (action === 'request') {
@@ -860,7 +899,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 403, { error: state.world.bridge.isComplete ? 'Repair all bridge cracks before accessing the Shared Island!' : 'Finish building the 5-day bridge first!' });
       }
 
-      const dw = db.prepare('SELECT * FROM duo_world WHERE id = 1').get();
+      const dw = getDuoWorld();
       const completed = safeJsonParse(dw.completed_monuments_json, []);
       const progMap = safeJsonParse(dw.monument_progress_json, {});
 
@@ -934,7 +973,7 @@ const server = http.createServer(async (req, res) => {
       if (!state.world.bridge.sharedAccessible) {
         return sendJson(res, 403, { error: 'Repair bridge cracks before decorating the Shared Island!' });
       }
-      const dw = db.prepare('SELECT shared_owned_decor_json, shared_placed_decor_json FROM duo_world WHERE id = 1').get();
+      const dw = getDuoWorld();
       const owned = safeJsonParse(dw.shared_owned_decor_json, ['sd_campfire']);
       let placed = safeJsonParse(dw.shared_placed_decor_json, []);
 
@@ -1053,7 +1092,7 @@ const server = http.createServer(async (req, res) => {
         grantAvatarUnlock('p1', offer.id);
         grantAvatarUnlock('p2', offer.id);
       } else if (offer.kind === 'shared_decor') {
-        const dw = db.prepare('SELECT shared_owned_decor_json, shared_placed_decor_json FROM duo_world WHERE id = 1').get();
+        const dw = getDuoWorld();
         const owned = safeJsonParse(dw.shared_owned_decor_json, []);
         const placed = safeJsonParse(dw.shared_placed_decor_json, []);
         if (!owned.includes(offer.id)) owned.push(offer.id);
