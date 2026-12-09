@@ -19,6 +19,9 @@ html, body {
   color: var(--ink);
   background: linear-gradient(180deg, #E4EEFF 0%, #E7F6F6 50%, #ECFBF7 100%) fixed;
   min-height: 100vh;
+  min-height: 100dvh;
+  max-width: 100vw;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -42,10 +45,14 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .stage {
   max-width: 440px;
+  width: 100%;
   margin: 0 auto;
   position: relative;
-  padding-bottom: 104px;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: calc(116px + env(safe-area-inset-bottom, 0px));
   min-height: 100vh;
+  min-height: 100dvh;
+  overflow-x: clip;
 }
 
 .loading-shell {
@@ -343,7 +350,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 
 /* Home sky wash & islands stage */
-.home-hero { position: relative; }
+.home-hero { position: relative; overflow-x: clip; }
 .sky-wash {
   position: absolute;
   inset: 0 0 auto 0;
@@ -356,6 +363,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   width: 100%;
   aspect-ratio: 400 / 330;
   margin-top: 4px;
+  overflow: hidden;
 }
 .island-hit {
   position: absolute;
@@ -394,7 +402,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .speech-bubble {
   position: absolute;
   z-index: 7;
-  max-width: 170px;
+  max-width: 155px;
   padding: 6px 11px;
   border-radius: 16px;
   background: #fff;
@@ -405,6 +413,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  pointer-events: none;
 }
 .gain-float {
   position: absolute;
@@ -416,6 +425,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   font-size: 13px;
   font-weight: 800;
   box-shadow: 0 4px 14px rgba(15, 23, 42, 0.14);
+  pointer-events: none;
 }
 .bridge-tag {
   position: absolute;
@@ -749,7 +759,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   border: 1px solid rgba(15, 23, 42, 0.12);
   border-radius: 14px;
   padding: 9px 12px;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 600;
   background: #F8FAFC;
   outline: none;
@@ -779,14 +789,17 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  padding: 10px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 8px calc(8px + env(safe-area-inset-bottom, 0px));
 }
 .sheet-content {
   width: 100%;
   max-width: 440px;
-  max-height: 86vh;
+  max-height: 84vh;
+  max-height: calc(88dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   overflow-y: auto;
-  padding: 18px;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: 16px 16px calc(22px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -798,7 +811,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: calc(12px + env(safe-area-inset-top, 0px)) 12px calc(12px + env(safe-area-inset-bottom, 0px));
   background: rgba(15, 23, 42, 0.55);
 }
 .clear-banner {
@@ -812,7 +825,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .toast {
   position: fixed;
-  top: 16px;
+  top: calc(14px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
   z-index: 85;
@@ -905,10 +918,10 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 /* Shared Island & Temporary Island Interactive Hitboxes */
 .shared-hit {
   position: absolute;
-  z-index: 6;
+  z-index: 9;
   transform: translate(-50%, -50%);
   border-radius: 999px;
-  padding: 4px 10px;
+  padding: 6px 12px;
   font-size: 10px;
   font-weight: 800;
   white-space: nowrap;
@@ -916,10 +929,10 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .temp-isle-chip {
   position: absolute;
-  z-index: 7;
+  z-index: 9;
   left: 50%;
   transform: translateX(-50%);
-  padding: 4px 11px;
+  padding: 6px 12px;
   border-radius: 999px;
   background: linear-gradient(135deg, #FEF3C7, #FDE68A);
   color: #92400E;
@@ -1072,4 +1085,45 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .shared-decor-pin.selected {
   box-shadow: 0 0 0 3px #0F8B8D, 0 4px 12px rgba(15, 23, 42, 0.2);
 }
+
+/* Compact phone optimization (iPhone 13 mini: 375px width & smaller phones) */
+@media (max-width: 390px) {
+  .page-pad { padding: 12px 12px 0; }
+  .card-pad { padding: 12px 13px; }
+  .page-title { font-size: 24px; }
+  .topbar { gap: 4px; }
+  .topbar-right { gap: 4px; flex-shrink: 0; }
+  .switch-chip {
+    padding: 3px 8px 3px 3px;
+    gap: 5px;
+    font-size: 11px;
+    max-width: 112px;
+    min-width: 0;
+  }
+  .switch-chip > span:nth-child(2) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .time-bar { padding: 2px; gap: 1px; }
+  .time-btn { width: 24px; height: 24px; font-size: 11px; }
+  .time-auto { padding: 0 6px; height: 24px; font-size: 10px; }
+  .icon-pill { width: 32px; height: 32px; font-size: 14px; flex-shrink: 0; }
+  .season-bar { padding: 5px 12px 0; }
+  .season-chip { padding: 4px 9px; font-size: 10px; }
+  .event-banner { margin: 0 12px; padding: 11px 13px; }
+  .rings-grid { gap: 4px; }
+  .ring-wrap { width: 58px; height: 58px; }
+  .ring-wrap svg { width: 58px; height: 58px; }
+  .ring-inner { inset: 10px; font-size: 19px; }
+  .ring-label { font-size: 10px; max-width: 72px; }
+  .seg-opt { padding: 5px 5px; font-size: 10px; }
+  .island-badge { font-size: 10px; padding: 3px 8px; }
+  .island-title-mini { font-size: 8px; padding: 1px 6px; }
+  .dock-wrap { padding: 6px 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .dock { padding: 5px 6px; border-radius: 22px; }
+  .dock-item { padding: 5px 2px; }
+  .zoom-stage { height: 260px; }
+}
+
 
