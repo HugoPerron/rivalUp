@@ -265,11 +265,28 @@ function ensureTemporaryIslandSession(now, currentWeek, autoSeason, duoSim, comp
   return session;
 }
 
+function ensurePlayersExist() {
+  const defaults = [
+    ['p1', 'Hugo', 'c_blue', '#3B82F6'],
+    ['p2', 'Luis', 'c_orange', '#F97316'],
+  ];
+  for (const [pid, name, colId, hex] of defaults) {
+    const existing = db.prepare('SELECT id FROM players WHERE id = ?').get(pid);
+    if (!existing) {
+      db.prepare(`
+        INSERT OR IGNORE INTO players (id, name, color_id, color, avatar_loadout_json)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(pid, name, colId, hex, JSON.stringify(defaultAvatarLoadout(pid)));
+    }
+  }
+}
+
 function buildState(now = new Date()) {
   ensureCurrentWeekRow(now);
+  ensurePlayersExist();
   const cfg = getMatchConfig();
   const dw = getDuoWorld();
-  const rawPlayers = db.prepare('SELECT * FROM players ORDER BY id ASC').all();
+  const rawPlayers = db.prepare(`SELECT * FROM players WHERE id IN ('p1', 'p2') ORDER BY id ASC`).all();
   const habits = db.prepare('SELECT * FROM habits WHERE active = 1 ORDER BY owner_id DESC, difficulty DESC, created_at ASC').all();
   const checkins = db.prepare('SELECT * FROM checkins ORDER BY date_str ASC, logged_at ASC').all();
   const doubleDowns = db.prepare('SELECT * FROM double_downs ORDER BY date_str ASC').all();
@@ -451,7 +468,7 @@ function buildState(now = new Date()) {
 
   const proofTokensUsed = { p1: 0, p2: 0 };
   for (const f of feed) {
-    if (f.type === 'proof_request' && f.created_at.slice(0, 10) >= currentWeek) {
+    if (f.type === 'proof_request' && String(f.created_at || '').slice(0, 10) >= currentWeek) {
       if (f.actor_id === 'p1') proofTokensUsed.p1 += 1;
       if (f.actor_id === 'p2') proofTokensUsed.p2 += 1;
     }
@@ -495,7 +512,11 @@ function buildState(now = new Date()) {
     const personalZones = getPersonalZoneForLevel(prestige.metrics.level);
 
     // Derive Avatar Loadout + Earned Unlocks (very basic starter, 6 extra slots start null)
-    const rawAvatar = safeJsonParse(rp.avatar_loadout_json, null) || defaultAvatarLoadout(rp.id);
+    const defAv = defaultAvatarLoadout(rp.id);
+    const parsedAv = safeJsonParse(rp.avatar_loadout_json, null);
+    const rawAvatar = parsedAv && typeof parsedAv === 'object'
+      ? { ...defAv, ...parsedAv, base: { ...defAv.base, ...(parsedAv.base || {}) } }
+      : defAv;
     const storedAvatarUnlocks = new Set(safeJsonParse(rp.avatar_unlocks_json, []));
     if ((rp.completed_treks || 0) >= 1) storedAvatarUnlocks.add('av_head_cap');
     if (stretch.totalStretchStars >= 3) storedAvatarUnlocks.add('av_flair_stretch_star');
@@ -521,9 +542,9 @@ function buildState(now = new Date()) {
       titleId: titleObj.id,
       titleName: titleObj.name,
       titleRarity: titleObj.rarity,
-      dewdrops: rp.dewdrops,
-      chestKeys: rp.chest_keys,
-      lastChestKeyDate: rp.last_chest_key_date,
+      dewdrops: rp.dewdrops || 0,
+      chestKeys: rp.chest_keys || 0,
+      lastChestKeyDate: rp.last_chest_key_date || '',
       placedDecor: placedDecor.filter((id) => prestige.decor.some((d) => d.id === id && d.unlocked)),
       personalSeasonDecor: safeJsonParse(rp.personal_season_decor_json, []),
       ownedVariants,
@@ -590,12 +611,12 @@ function buildState(now = new Date()) {
   return {
     config: {
       inviteCode: cfg.invite_code,
-      seasonNum: cfg.season_num,
-      seasonStartWeek: cfg.season_start_week,
-      weeklyBaseBudget: cfg.weekly_base_budget,
+      seasonNum: cfg.season_num || 1,
+      seasonStartWeek: cfg.season_start_week || currentWeek,
+      weeklyBaseBudget: cfg.weekly_base_budget || 40,
       transferWindowOpen: Boolean(cfg.transfer_window_open),
       seasonTheme: manualSeason ? manualSeason.id : 'auto',
-      vapidPublicKey: cfg.vapid_public_key,
+      vapidPublicKey: cfg.vapid_public_key || '',
     },
     autoSeason: {
       ...autoSeason,
@@ -635,12 +656,12 @@ function buildState(now = new Date()) {
     budgets,
     scores,
     currentWeekMeta: {
-      week_start: currentWeekMeta.week_start,
-      season_num: currentWeekMeta.season_num,
-      week_in_season: currentWeekMeta.week_in_season,
-      wager: currentWeekMeta.wager,
-      wager_paid: Boolean(currentWeekMeta.wager_paid),
-      quest_id: currentWeekMeta.quest_id,
+      week_start: currentWeekMeta?.week_start || currentWeek,
+      season_num: currentWeekMeta?.season_num || cfg.season_num || 1,
+      week_in_season: currentWeekMeta?.week_in_season || 1,
+      wager: currentWeekMeta?.wager || '',
+      wager_paid: Boolean(currentWeekMeta?.wager_paid),
+      quest_id: currentWeekMeta?.quest_id || pickQuestForWeek(currentWeek).id,
     },
     weeklyHistory,
     duoFlame: {
@@ -826,7 +847,7 @@ const server = http.createServer(async (req, res) => {
           db.prepare('UPDATE players SET dewdrops = dewdrops + ? WHERE id = ?').run(dropGain, playerId);
         }
 
-        const meName = db.prepare('SELECT name FROM players WHERE id = ?').get(playerId).name;
+        const meName = db.prepare('SELECT name FROM players WHERE id = ?').get(playerId)?.name || 'Player';
         const stretchTag = stretchNewlyHit ? ' 🌟 STRETCH GOAL!' : '';
         const msg = note
           ? `${note} (+${gain} pts${stretchTag})`
@@ -844,7 +865,7 @@ const server = http.createServer(async (req, res) => {
           const playerRow = db.prepare('SELECT last_chest_key_date FROM players WHERE id = ?').get(playerId);
           const myHabits = db.prepare(`SELECT id FROM habits WHERE active = 1 AND approval_status = 'approved' AND (owner_id = 'shared' OR owner_id = ?)`).all(playerId);
           const clearedToday = db.prepare(`SELECT COUNT(DISTINCT habit_id) as c FROM checkins WHERE player_id = ? AND date_str = ? AND status = 'completed'`).get(playerId, todayStr).c;
-          if (myHabits.length > 0 && clearedToday >= myHabits.length && playerRow.last_chest_key_date !== todayStr) {
+          if (myHabits.length > 0 && clearedToday >= myHabits.length && playerRow?.last_chest_key_date !== todayStr) {
             db.prepare('UPDATE players SET chest_keys = chest_keys + 1, dewdrops = dewdrops + 15, last_chest_key_date = ? WHERE id = ?').run(todayStr, playerId);
             keyEarned = true;
           }
@@ -1008,8 +1029,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       const sess = db.prepare('SELECT * FROM temp_island_sessions WHERE id = ?').get(state.world.tempIsland.id);
+      if (!sess) return sendJson(res, 404, { error: 'Temporary Island session expired' });
       const shovelCol = playerId === 'p1' ? 'shovels_p1' : 'shovels_p2';
-      if (sess[shovelCol] <= 0) {
+      if ((sess[shovelCol] || 0) <= 0) {
         return sendJson(res, 400, { error: 'No shovels left today! Play the 1v1 Mini-Game or check back tomorrow.' });
       }
 
@@ -1081,6 +1103,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const sess = db.prepare('SELECT bought_shop_ids_json FROM temp_island_sessions WHERE id = ?').get(state.world.tempIsland.id);
+      if (!sess) return sendJson(res, 404, { error: 'Temporary Island session expired' });
       const bought = safeJsonParse(sess.bought_shop_ids_json, []);
       bought.push(offer.id);
       db.prepare('UPDATE temp_island_sessions SET bought_shop_ids_json = ? WHERE id = ?')
@@ -1102,7 +1125,7 @@ const server = http.createServer(async (req, res) => {
       } else if (offer.kind === 'personal_decor') {
         for (const pid of ['p1', 'p2']) {
           const prow = db.prepare('SELECT personal_season_decor_json FROM players WHERE id = ?').get(pid);
-          const arr = safeJsonParse(prow.personal_season_decor_json, []);
+          const arr = safeJsonParse(prow?.personal_season_decor_json, []);
           if (!arr.includes(offer.id)) {
             arr.push(offer.id);
             db.prepare('UPDATE players SET personal_season_decor_json = ? WHERE id = ?').run(JSON.stringify(arr), pid);
@@ -1125,6 +1148,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 403, { error: 'Temporary Island is not accessible right now' });
       }
       const sess = db.prepare('SELECT * FROM temp_island_sessions WHERE id = ?').get(state.world.tempIsland.id);
+      if (!sess) return sendJson(res, 404, { error: 'Temporary Island session expired' });
       const col = playerId === 'p1' ? 'minigame_p1_score' : 'minigame_p2_score';
       if (sess[col] !== null && sess[col] !== undefined) {
         return sendJson(res, 400, { error: 'You already submitted your score for this visit!' });
@@ -1167,7 +1191,7 @@ const server = http.createServer(async (req, res) => {
           activateSeasonalBlessing(seasonObj);
         }
 
-        const winName = winnerId === 'draw' ? 'Tie duel!' : `${db.prepare('SELECT name FROM players WHERE id = ?').get(winnerId).name} won the weekend duel!`;
+        const winName = winnerId === 'draw' ? 'Tie duel!' : `${db.prepare('SELECT name FROM players WHERE id = ?').get(winnerId)?.name || 'Winner'} won the weekend duel!`;
         db.prepare(`INSERT INTO feed_events (id, type, actor_id, target_id, habit_id, checkin_id, text, photo_url, resolved, created_at) VALUES (?, 'system', ?, '', '', '', ?, '', 0, ?)`)
           .run(uid('f'), playerId, `🎮 ${state.world.tempIsland.meta.miniGame.name}: ${winName} (${s1}–${s2})`, new Date().toISOString());
       }
@@ -1184,8 +1208,12 @@ const server = http.createServer(async (req, res) => {
       const state = buildState();
       const playerView = state.players.find((p) => p.id === playerId);
       const raw = db.prepare('SELECT * FROM players WHERE id = ?').get(playerId);
-      const loadout = safeJsonParse(raw.avatar_loadout_json, null) || defaultAvatarLoadout(playerId);
-      const unlocks = safeJsonParse(raw.avatar_unlocks_json, []);
+      const defAv = defaultAvatarLoadout(playerId);
+      const parsedAv = safeJsonParse(raw?.avatar_loadout_json, null);
+      const loadout = parsedAv && typeof parsedAv === 'object'
+        ? { ...defAv, ...parsedAv, base: { ...defAv.base, ...(parsedAv.base || {}) } }
+        : defAv;
+      const unlocks = safeJsonParse(raw?.avatar_unlocks_json, []);
 
       if (base && typeof base === 'object') {
         if (AVATAR_BASE_OPTIONS.skinTones.includes(base.skinTone)) loadout.base.skinTone = base.skinTone;
@@ -1288,9 +1316,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/chest/open') {
       const { playerId } = await readJsonBody(req);
       if (!['p1', 'p2'].includes(playerId)) return sendJson(res, 400, { error: 'Invalid playerId' });
+      ensurePlayersExist();
 
       const player = db.prepare('SELECT * FROM players WHERE id = ?').get(playerId);
-      if (player.chest_keys <= 0) {
+      if (!player || (player.chest_keys || 0) <= 0) {
         return sendJson(res, 400, { error: 'Clear all habits in a day to earn a Chest Key!' });
       }
 
@@ -1366,7 +1395,7 @@ const server = http.createServer(async (req, res) => {
         if (!variant) return sendJson(res, 404, { error: 'Variant not found' });
         const owned = safeJsonParse(raw.owned_variants_json, []);
         const equipped = safeJsonParse(raw.equipped_variants_json, {});
-        let newDrops = raw.dewdrops;
+        let newDrops = raw.dewdrops || 0;
         if (!owned.includes(variant.id)) {
           if (newDrops < variant.cost) {
             return sendJson(res, 400, { error: `Need ${variant.cost} Dewdrops (you have ${newDrops})` });
@@ -1402,7 +1431,7 @@ const server = http.createServer(async (req, res) => {
         unit = '',
         difficulty = 1,
       } = body;
-      const cfg = db.prepare('SELECT transfer_window_open FROM match_config WHERE id = 1').get();
+      const cfg = getMatchConfig();
       const todayStr = formatDateLocal(new Date());
       const nextDayStr = addDays(todayStr, 1);
       const nextMondayStr = addDays(getWeekStart(todayStr), 7);
@@ -1465,6 +1494,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/season/transfer') {
       const { transferWindowOpen, weeklyBaseBudget, seasonTheme } = await readJsonBody(req);
+      getMatchConfig();
       if (typeof transferWindowOpen === 'boolean') {
         db.prepare('UPDATE match_config SET transfer_window_open = ? WHERE id = 1').run(transferWindowOpen ? 1 : 0);
         if (!transferWindowOpen) {
@@ -1485,6 +1515,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/wager') {
       const { weekStart, wager, togglePaid } = await readJsonBody(req);
+      ensureCurrentWeekRow();
       const targetWeek = weekStart || getWeekStart(formatDateLocal(new Date()));
       if (typeof wager === 'string') {
         db.prepare('UPDATE weeks SET wager = ? WHERE week_start = ?').run(wager.trim().slice(0, 120), targetWeek);
@@ -1524,7 +1555,7 @@ const server = http.createServer(async (req, res) => {
         VALUES (?, ?, ?, ?, '', '', ?, '', 0, ?)
       `).run(uid('f'), type, actorId, targetId, clean, new Date().toISOString());
 
-      const actorName = db.prepare('SELECT name FROM players WHERE id = ?').get(actorId).name;
+      const actorName = db.prepare('SELECT name FROM players WHERE id = ?').get(actorId)?.name || 'Your rival';
       notifyPlayerPush(targetId, `💬 ${actorName} on RivalUp`, clean).catch(() => {});
       broadcastUpdate('banter');
       return sendJson(res, 200, { ok: true, state: buildState() });
@@ -1546,7 +1577,7 @@ const server = http.createServer(async (req, res) => {
         VALUES (?, 'proof_request', ?, ?, ?, ?, ?, '', 0, ?)
       `).run(uid('f'), actorId, targetId, habitId, checkinId || '', text, new Date().toISOString());
 
-      const actorName = db.prepare('SELECT name FROM players WHERE id = ?').get(actorId).name;
+      const actorName = db.prepare('SELECT name FROM players WHERE id = ?').get(actorId)?.name || 'Your rival';
       notifyPlayerPush(targetId, `📸 ${actorName} called BS!`, text, 'proof').catch(() => {});
       broadcastUpdate('proof_request');
       return sendJson(res, 200, { ok: true, state: buildState() });

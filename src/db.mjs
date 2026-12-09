@@ -248,7 +248,80 @@ export function openDatabase(dbPath) {
   addColumnSafe(db, 'weeks', 'wager_paid INTEGER NOT NULL DEFAULT 0');
   addColumnSafe(db, 'weeks', "quest_id TEXT NOT NULL DEFAULT 'high_roller'");
 
-  // milestones (handles legacy v1 tables that used target_days/target_streak instead of target_weeks)
+  // Rebuild any legacy v1 table that has an old NOT NULL column (without default) that v3 doesn't insert into
+  function rebuildIfLegacyNotNull(tableName, expectedCols, createSql) {
+    try {
+      const info = db.prepare(`PRAGMA table_info(${tableName})`).all();
+      const hasLegacyNotNull = info.some((c) => !expectedCols.includes(c.name) && c.notnull && c.dflt_value === null);
+      if (!hasLegacyNotNull) return;
+      const oldRows = db.prepare(`SELECT * FROM ${tableName}`).all();
+      const sharedCols = info.map((c) => c.name).filter((n) => expectedCols.includes(n));
+      db.exec(`DROP TABLE ${tableName};`);
+      db.exec(createSql);
+      if (oldRows.length && sharedCols.length) {
+        const placeholders = sharedCols.map(() => '?').join(', ');
+        const ins = db.prepare(`INSERT OR IGNORE INTO ${tableName} (${sharedCols.join(', ')}) VALUES (${placeholders})`);
+        for (const r of oldRows) {
+          ins.run(...sharedCols.map((c) => r[c]));
+        }
+      }
+    } catch {}
+  }
+
+  rebuildIfLegacyNotNull(
+    'match_config',
+    ['id', 'invite_code', 'season_num', 'season_start_week', 'weekly_base_budget', 'transfer_window_open', 'season_theme', 'vapid_public_key', 'vapid_private_key_pem'],
+    `CREATE TABLE match_config (id INTEGER PRIMARY KEY CHECK (id = 1), invite_code TEXT NOT NULL DEFAULT '', season_num INTEGER NOT NULL DEFAULT 1, season_start_week TEXT NOT NULL DEFAULT '', weekly_base_budget INTEGER NOT NULL DEFAULT 40, transfer_window_open INTEGER NOT NULL DEFAULT 0, season_theme TEXT NOT NULL DEFAULT 'auto', vapid_public_key TEXT NOT NULL DEFAULT '', vapid_private_key_pem TEXT NOT NULL DEFAULT '');`
+  );
+  rebuildIfLegacyNotNull(
+    'players',
+    ['id', 'name', 'color_id', 'color', 'title_id', 'dewdrops', 'chest_keys', 'last_chest_key_date', 'placed_decor_json', 'chest_unlocks_json', 'owned_variants_json', 'equipped_variants_json', 'approved_season', 'avatar_loadout_json', 'avatar_unlocks_json', 'completed_treks', 'summit_claimed_week', 'personal_season_decor_json'],
+    `CREATE TABLE players (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT 'Player', color_id TEXT NOT NULL DEFAULT 'c_blue', color TEXT NOT NULL DEFAULT '#3B82F6', title_id TEXT NOT NULL DEFAULT 't_rookie', dewdrops INTEGER NOT NULL DEFAULT 0, chest_keys INTEGER NOT NULL DEFAULT 0, last_chest_key_date TEXT NOT NULL DEFAULT '', placed_decor_json TEXT NOT NULL DEFAULT '[]', chest_unlocks_json TEXT NOT NULL DEFAULT '[]', owned_variants_json TEXT NOT NULL DEFAULT '["roof_default","bal_default","rock_default","wat_default"]', equipped_variants_json TEXT NOT NULL DEFAULT '{"roof":"roof_default","balloon":"bal_default","rock":"rock_default","water":"wat_default"}', approved_season INTEGER NOT NULL DEFAULT 1, avatar_loadout_json TEXT NOT NULL DEFAULT '', avatar_unlocks_json TEXT NOT NULL DEFAULT '[]', completed_treks INTEGER NOT NULL DEFAULT 0, summit_claimed_week TEXT NOT NULL DEFAULT '', personal_season_decor_json TEXT NOT NULL DEFAULT '[]');`
+  );
+  rebuildIfLegacyNotNull(
+    'habits',
+    ['id', 'owner_id', 'title', 'emoji', 'accent', 'kind', 'cadence', 'target_count', 'target_value', 'stretch_value', 'unit', 'difficulty', 'active', 'approval_status', 'proposed_by', 'effective_from', 'created_at'],
+    `CREATE TABLE habits (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT 'shared', title TEXT NOT NULL DEFAULT 'Habit', emoji TEXT NOT NULL DEFAULT '⭐', accent TEXT NOT NULL DEFAULT '#3FB8FF', kind TEXT NOT NULL DEFAULT 'check', cadence TEXT NOT NULL DEFAULT 'daily', target_count INTEGER NOT NULL DEFAULT 7, target_value REAL NOT NULL DEFAULT 1, stretch_value REAL NOT NULL DEFAULT 0, unit TEXT NOT NULL DEFAULT '', difficulty INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1, approval_status TEXT NOT NULL DEFAULT 'approved', proposed_by TEXT, effective_from TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '');`
+  );
+  rebuildIfLegacyNotNull(
+    'checkins',
+    ['id', 'habit_id', 'player_id', 'date_str', 'status', 'numeric_value', 'note', 'photo_url', 'logged_at'],
+    `CREATE TABLE checkins (id TEXT PRIMARY KEY, habit_id TEXT NOT NULL, player_id TEXT NOT NULL, date_str TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'completed', numeric_value REAL, note TEXT NOT NULL DEFAULT '', photo_url TEXT NOT NULL DEFAULT '', logged_at TEXT NOT NULL DEFAULT '', UNIQUE(habit_id, player_id, date_str));`
+  );
+  rebuildIfLegacyNotNull(
+    'weeks',
+    ['week_start', 'season_num', 'week_in_season', 'wager', 'wager_paid', 'quest_id'],
+    `CREATE TABLE weeks (week_start TEXT PRIMARY KEY, season_num INTEGER NOT NULL DEFAULT 1, week_in_season INTEGER NOT NULL DEFAULT 1, wager TEXT NOT NULL DEFAULT '', wager_paid INTEGER NOT NULL DEFAULT 0, quest_id TEXT NOT NULL DEFAULT 'high_roller');`
+  );
+  rebuildIfLegacyNotNull(
+    'feed_events',
+    ['id', 'type', 'actor_id', 'target_id', 'habit_id', 'checkin_id', 'text', 'photo_url', 'resolved', 'created_at'],
+    `CREATE TABLE feed_events (id TEXT PRIMARY KEY, type TEXT NOT NULL DEFAULT 'system', actor_id TEXT NOT NULL DEFAULT 'p1', target_id TEXT NOT NULL DEFAULT '', habit_id TEXT NOT NULL DEFAULT '', checkin_id TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', photo_url TEXT NOT NULL DEFAULT '', resolved INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT '');`
+  );
+
+  // milestones (handles legacy v1 tables that used target_days/target_streak NOT NULL instead of target_weeks)
+  try {
+    const msCols = db.prepare('PRAGMA table_info(milestones)').all();
+    const hasLegacyNotNull = msCols.some((c) => !['id', 'target_weeks', 'title', 'reward', 'claimed'].includes(c.name) && c.notnull && c.dflt_value === null);
+    if (hasLegacyNotNull) {
+      const oldRows = db.prepare('SELECT * FROM milestones').all();
+      db.exec('DROP TABLE milestones;');
+      db.exec(`
+        CREATE TABLE milestones (
+          id TEXT PRIMARY KEY,
+          target_weeks INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          reward TEXT NOT NULL,
+          claimed INTEGER NOT NULL DEFAULT 0
+        );
+      `);
+      const insMs = db.prepare('INSERT OR IGNORE INTO milestones (id, target_weeks, title, reward, claimed) VALUES (?, ?, ?, ?, ?)');
+      for (const r of oldRows) {
+        const tw = Number(r.target_weeks || (r.target_days ? Math.max(1, Math.round(r.target_days / 7)) : 2));
+        insMs.run(r.id || uid('ms'), tw, r.title || 'Milestone', r.reward || '', r.claimed ? 1 : 0);
+      }
+    }
+  } catch {}
   addColumnSafe(db, 'milestones', 'target_weeks INTEGER NOT NULL DEFAULT 2');
   addColumnSafe(db, 'milestones', "title TEXT NOT NULL DEFAULT ''");
   addColumnSafe(db, 'milestones', "reward TEXT NOT NULL DEFAULT ''");
@@ -286,12 +359,21 @@ export function openDatabase(dbPath) {
     // Ensure duo_world row exists on migrated DBs
     const dw = db.prepare('SELECT id FROM duo_world WHERE id = 1').get();
     if (!dw) {
-      db.prepare('INSERT INTO duo_world (id) VALUES (1)').run();
+      db.prepare('INSERT OR IGNORE INTO duo_world (id) VALUES (1)').run();
     }
-    // Ensure players p1 & p2 and avatar loadouts exist on migrated DBs
-    for (const pid of ['p1', 'p2']) {
-      const p = db.prepare('SELECT avatar_loadout_json FROM players WHERE id = ?').get(pid);
-      if (p && !p.avatar_loadout_json) {
+    // Ensure BOTH p1 and p2 player rows & avatar loadouts exist on migrated DBs
+    const defaults = [
+      ['p1', 'Hugo', 'c_blue', '#3B82F6'],
+      ['p2', 'Luis', 'c_orange', '#F97316'],
+    ];
+    for (const [pid, defName, defColId, defHex] of defaults) {
+      const p = db.prepare('SELECT id, avatar_loadout_json FROM players WHERE id = ?').get(pid);
+      if (!p) {
+        db.prepare(`
+          INSERT OR IGNORE INTO players (id, name, color_id, color, avatar_loadout_json)
+          VALUES (?, ?, ?, ?, ?)
+        `).run(pid, defName, defColId, defHex, JSON.stringify(defaultAvatarLoadout(pid)));
+      } else if (!p.avatar_loadout_json) {
         db.prepare('UPDATE players SET avatar_loadout_json = ? WHERE id = ?')
           .run(JSON.stringify(defaultAvatarLoadout(pid)), pid);
       }
