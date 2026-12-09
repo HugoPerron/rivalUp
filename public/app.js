@@ -120,7 +120,8 @@ function autoTimeId() {
   return 'night';
 }
 const getTheme = () => TIME_THEMES[ui.timeMode === 'auto' ? autoTimeId() : ui.timeMode] || TIME_THEMES.day;
-const getPlayer = (id) => serverState.players.find((p) => p.id === id);
+if (ui.activePlayer !== 'p1' && ui.activePlayer !== 'p2') ui.activePlayer = 'p1';
+const getPlayer = (id) => serverState.players.find((p) => p.id === id) || serverState.players[0];
 const otherId = (id = ui.activePlayer) => (id === 'p1' ? 'p2' : 'p1');
 const selectedDate = () => (ui.dayMode === 'today' ? serverState.todayStr : serverState.yesterdayStr);
 const isDateEditable = () => (ui.dayMode === 'today' ? serverState.editability.today.editable : serverState.editability.yesterday.editable);
@@ -245,22 +246,39 @@ async function api(url, body = null) {
     ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
     : { method: 'GET' };
   const res = await fetch(url, opts);
-  const data = await res.json();
+  const rawText = await res.text();
+  let data = null;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    throw new Error(res.ok ? 'Invalid server response' : `Server waking up (${res.status}) — please retry in a moment`);
+  }
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
 
-async function refreshState() {
-  const data = await api('/api/state');
-  applyState(data);
+async function refreshState(retries = 2) {
+  let lastErr = null;
+  for (let i = 0; i <= retries; i++) {
+    try {
+      const data = await api('/api/state');
+      applyState(data);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (i < retries) await new Promise((r) => setTimeout(r, 850));
+    }
+  }
+  throw lastErr;
 }
 
 function applyState(next) {
+  if (!next || !Array.isArray(next.players) || !next.players.length) return;
   serverState = next;
   if (!ui.mapWeek) ui.mapWeek = next.currentWeek;
   if (!ui.calMonth) ui.calMonth = next.todayStr.slice(0, 7);
   if (!ui.bubble) {
-    const latestChat = next.feed.find((f) => f.type === 'banter' || f.type === 'cheer');
+    const latestChat = (next.feed || []).find((f) => f.type === 'banter' || f.type === 'cheer');
     if (latestChat) ui.bubble = { playerId: latestChat.actor_id, text: latestChat.text };
   }
   render();
@@ -1857,7 +1875,7 @@ function openTempIslandSheet() {
       ${myScore === null || myScore === undefined
         ? `<button id="play-minigame-btn" ${!ti.canBoard ? 'disabled' : ''} class="nx-btn btn-primary" style="width:100%;margin-top:8px">Play ${ti.miniGame.emoji} ${esc(ti.miniGame.name)} (${ti.miniGame.durationSec}s)</button>`
         : ti.miniGame.settled
-          ? `<div style="margin-top:8px;font-size:11px;font-weight:800;color:#6D28D9;text-align:center">${ti.miniGame.winnerId === 'draw' ? '🤝 Exact tie! Both earned +25 Duo Coins & +2 Shovels!' : `👑 ${esc(getPlayer(ti.miniGame.winnerId).name)} won the Weekly Duel Crown!`}</div>`
+          ? `<div style="margin-top:8px;font-size:11px;font-weight:800;color:#6D28D9;text-align:center">${ti.miniGame.winnerId === 'draw' ? '🤝 Exact tie! Both earned +25 Duo Coins & +2 Shovels!' : `👑 ${esc(getPlayer(ti.miniGame.winnerId)?.name || 'Winner')} won the Weekly Duel Crown!`}</div>`
           : `<div style="margin-top:8px;font-size:11px;font-weight:700;color:#64748B;text-align:center">Your score (${myScore}) is locked in! Waiting for ${esc(rv.name)} to play.</div>`}
     </div>
 
@@ -1936,6 +1954,7 @@ function openTempIslandSheet() {
 
 function openNumericSheet(habitId) {
   const h = serverState.habits.find((x) => x.id === habitId);
+  if (!h) return;
   const ds = selectedDate();
   const ex = serverState.checkins.find((c) => c.habit_id === h.id && c.player_id === ui.activePlayer && c.date_str === ds);
   const step = h.unit === 'steps' ? 1000 : h.target_value >= 100 ? 10 : 5;
@@ -2178,7 +2197,7 @@ function openMilestonesSheet() {
     <div style="display:flex;justify-content:space-between;align-items:center">
       <div>
         <div style="font-size:19px;font-weight:800">🔥 Duo Bridge Milestones</div>
-        <div style="font-size:11px;color:#64748B">Current streak: ${df.currentStreak} wks · Best: ${df.bestStreak} wks</div>
+        <div style="font-size:11px;color:#64748B">Current streak: ${df.currentStreak}d · Best: ${df.bestStreak}d</div>
       </div>
       <button id="sh-close" class="icon-pill">✕</button>
     </div>
@@ -2753,7 +2772,7 @@ function bindEvents() {
 }
 
 function render() {
-  if (!serverState) return;
+  if (!serverState || !Array.isArray(serverState.players) || !serverState.players.length) return;
   const root = document.getElementById('app-root');
   const html = ui.tab === 'island' ? renderIslands()
     : ui.tab === 'growth' ? renderGrowth()
@@ -2771,10 +2790,25 @@ document.getElementById('sheet-backdrop').addEventListener('click', (e) => {
   if (e.target.id === 'sheet-backdrop') closeSheet();
 });
 
+window.addEventListener('unhandledrejection', (e) => {
+  if (e?.reason?.message) toast(e.reason.message);
+});
+
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
-refreshState().then(startSse).catch((err) => {
-  document.getElementById('app-root').innerHTML = `<div class="loading-shell">Failed to connect: ${esc(err.message)}</div>`;
-});
+function bootApp() {
+  document.getElementById('app-root').innerHTML = `<div class="loading-shell">Growing your islands…</div>`;
+  refreshState(2).then(startSse).catch((err) => {
+    document.getElementById('app-root').innerHTML = `
+      <div class="loading-shell" style="display:flex;flex-direction:column;align-items:center;gap:12px">
+        <div>Failed to connect: ${esc(err.message)}</div>
+        <button id="retry-boot" class="nx-btn btn-primary">↻ Tap to Retry</button>
+      </div>`;
+    const btn = document.getElementById('retry-boot');
+    if (btn) btn.onclick = () => bootApp();
+  });
+}
+
+bootApp();

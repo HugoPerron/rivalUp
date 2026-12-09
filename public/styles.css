@@ -1086,38 +1086,67 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   box-shadow: 0 0 0 3px #0F8B8D, 0 4px 12px rgba(15, 23, 42, 0.2);
 }
 
+/* Ensure topbar always sits above background layers */
+.topbar { position: relative; z-index: 25; flex-wrap: wrap; row-gap: 8px; }
+
+/* Guaranteed clearance below iPhone 13 mini notch/status bar in Home Screen PWA mode */
+@media (display-mode: standalone) {
+  .stage {
+    padding-top: max(56px, calc(env(safe-area-inset-top, 48px) + 8px));
+  }
+  .toast {
+    top: max(56px, calc(env(safe-area-inset-top, 48px) + 8px));
+  }
+}
+
 /* Compact phone optimization (iPhone 13 mini: 375px width & smaller phones) */
-@media (max-width: 390px) {
-  .page-pad { padding: 12px 12px 0; }
+@media (max-width: 410px) {
+  .page-pad { padding: 14px 14px 0; }
   .card-pad { padding: 12px 13px; }
   .page-title { font-size: 24px; }
-  .topbar { gap: 4px; }
-  .topbar-right { gap: 4px; flex-shrink: 0; }
-  .switch-chip {
-    padding: 3px 8px 3px 3px;
-    gap: 5px;
-    font-size: 11px;
-    max-width: 112px;
-    min-width: 0;
+  .topbar {
+    gap: 8px;
+    align-items: center;
   }
-  .switch-chip > span:nth-child(2) {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .topbar-right {
+    display: contents;
   }
-  .time-bar { padding: 2px; gap: 1px; }
-  .time-btn { width: 24px; height: 24px; font-size: 11px; }
-  .time-auto { padding: 0 6px; height: 24px; font-size: 10px; }
-  .icon-pill { width: 32px; height: 32px; font-size: 14px; flex-shrink: 0; }
-  .season-bar { padding: 5px 12px 0; }
-  .season-chip { padding: 4px 9px; font-size: 10px; }
-  .event-banner { margin: 0 12px; padding: 11px 13px; }
+  #switch-btn {
+    order: 1;
+    min-height: 38px;
+    padding: 4px 12px 4px 5px;
+    font-size: 13px;
+  }
+  #settings-btn {
+    order: 2;
+    margin-left: auto;
+    width: 38px;
+    height: 38px;
+    min-width: 38px;
+    min-height: 38px;
+    font-size: 17px;
+  }
+  .topbar-right > *:not(#settings-btn) {
+    order: 3;
+    flex-basis: 100%;
+    justify-content: center;
+  }
+  .time-bar {
+    padding: 4px 6px;
+    gap: 4px;
+    justify-content: space-between;
+  }
+  .time-btn { width: 34px; height: 32px; font-size: 15px; }
+  .time-auto { padding: 0 12px; height: 32px; font-size: 12px; }
+  .season-bar { padding: 6px 14px 0; }
+  .season-chip { padding: 5px 10px; font-size: 11px; }
+  .event-banner { margin: 0 14px; padding: 11px 13px; }
   .rings-grid { gap: 4px; }
   .ring-wrap { width: 58px; height: 58px; }
   .ring-wrap svg { width: 58px; height: 58px; }
   .ring-inner { inset: 10px; font-size: 19px; }
   .ring-label { font-size: 10px; max-width: 72px; }
-  .seg-opt { padding: 5px 5px; font-size: 10px; }
+  .seg-opt { padding: 6px 5px; font-size: 10px; }
   .island-badge { font-size: 10px; padding: 3px 8px; }
   .island-title-mini { font-size: 8px; padding: 1px 6px; }
   .dock-wrap { padding: 6px 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
