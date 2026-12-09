@@ -1,0 +1,13 @@
+{
+  "name": "rivalup-twin-islands",
+  "version": "3.0.0",
+  "description": "RivalUp Twin Islands v3 — 1v1 gamified habit PWA with strict Duo Pact & cracked/foggy Bridge, growing Shared Island Monuments, 72h Seasonal Temporary Islands (5x5 excavation, 1v1 mini-games, limited shops), automatic 6-week Seasons, Journey transports, zero-to-explorer Avatars, and countable Stretch Goals.",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/scoring.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}
