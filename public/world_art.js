@@ -234,9 +234,11 @@ function monumentMiniSvg(id, x, y, stage = 3, isNight = false) {
   </g>`;
 }
 
-export function duoBridgeAndSharedSvg({ world, season, p1, p2, isNight, leftAnchor, rightAnchor }) {
+export function duoBridgeAndSharedSvg({ world, season, p1, p2, leftPlayer, rightPlayer, isNight, leftAnchor, rightAnchor }) {
   const b = world.bridge;
   const sh = world.sharedIsland;
+  const lp = leftPlayer || p1;
+  const rp = rightPlayer || p2;
   const cx = 200;
   const cy = 328;
 
@@ -299,11 +301,12 @@ export function duoBridgeAndSharedSvg({ world, season, p1, p2, isNight, leftAnch
       </g>`
     : '';
 
-  // Waiting Avatar walking halfway onto bridge when one player finished duo habits first!
+  // Waiting Avatar walking halfway onto bridge on THEIR side (left for active user, right for partner)
   let bridgeAvatar = '';
   if (b.waitingPlayerId && !b.fogActive) {
-    const wp = b.waitingPlayerId === 'p1' ? p1 : p2;
-    const ax = b.waitingPlayerId === 'p1' ? 168 : 232;
+    const isLeft = b.waitingPlayerId === lp.id;
+    const wp = isLeft ? lp : rp;
+    const ax = isLeft ? 168 : 232;
     bridgeAvatar = avatarCharacterSvg(wp, { x: ax, y: cy - 3, scale: 0.72, pose: 'wave' });
   }
 

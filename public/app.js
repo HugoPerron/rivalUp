@@ -6,7 +6,7 @@ import {
   personalIslandZoomSvg,
   transportBadgeSvg,
   runSeasonalMiniGame,
-} from './world_art.js';
+} from './world_art.js?v=3.5';
 
 const DOW = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 const HABIT_EMOJIS = ['🏋️', '👟', '📚', '📵', '📖', '🥗', '🧘', '💧', '🏃', '🎸', '✍️', '🧠', '🚴', '☀️'];
@@ -28,18 +28,25 @@ function safeGet(key, fallback = null) {
 function safeSet(key, val) {
   try { window.localStorage.setItem(key, val); } catch {}
 }
+function safeRemove(key) {
+  try { window.localStorage.removeItem(key); } catch {}
+}
+
+const storedLock = safeGet('rivalup_player_locked', null);
+const initialPaired = (storedLock === 'p1' || storedLock === 'p2') ? storedLock : null;
 
 const ui = {
   tab: 'island',
   lastTab: null,
-  activePlayer: safeGet('rivalup_player', 'p1'),
+  pairedPlayer: initialPaired,
+  activePlayer: initialPaired || 'p1',
   dayMode: 'today',
   timeMode: 'auto',
   soundOn: safeGet('rivalup_sound', '1') !== '0',
   mapWeek: null,
   calMonth: null,
   calView: 'bars', // 'bars' | 'solo'
-  soloPlayer: 'p1',
+  soloPlayer: initialPaired || 'p1',
   studioTab: 'avatar', // 'avatar' | 'decor' | 'titles' | 'colors' | 'recolor'
   showMath: false,
   roccoIdx: 0,
@@ -64,13 +71,19 @@ function getSeason() {
   };
 }
 
-// Check URL pairing (?player=p2&invite=...)
+// Check URL pairing (?player=p1|p2&invite=...) and lock this device
 try {
   const params = new URLSearchParams(location.search);
   const p = params.get('player');
   if (p === 'p1' || p === 'p2') {
+    ui.pairedPlayer = p;
     ui.activePlayer = p;
+    ui.soloPlayer = p;
+    safeSet('rivalup_player_locked', p);
     safeSet('rivalup_player', p);
+    if (window.history?.replaceState) {
+      window.history.replaceState({}, '', location.pathname);
+    }
   }
 } catch {}
 
@@ -409,7 +422,7 @@ function islandGroup(p, cx, ty, isNight, S, { showAvatar = true } = {}) {
   return out.join('');
 }
 
-function homeSceneSvg(t, S, p1, p2, world, isDarkSky) {
+function homeSceneSvg(t, S, leftP, rightP, world, isDarkSky) {
   const isNight = Boolean(isDarkSky);
   const sunObj = t.sun || { x: 200, y: 196, r: 20, c: S.id === 'golden_sunset' ? '#FBBF24' : '#FFE066' };
   const moonObj = t.moon || { x: 210, y: 192, r: 19, c: '#FFF3B0' };
@@ -453,14 +466,16 @@ function homeSceneSvg(t, S, p1, p2, world, isDarkSky) {
       ${duoBridgeAndSharedSvg({
         world,
         season: S,
-        p1,
-        p2,
+        p1: leftP,
+        p2: rightP,
+        leftPlayer: leftP,
+        rightPlayer: rightP,
         isNight,
         leftAnchor: { x: ISLE_L.cx + 58, y: ISLE_L.ty + 2 },
         rightAnchor: { x: ISLE_R.cx - 58, y: ISLE_R.ty + 2 },
       })}
-      ${islandGroup(p1, ISLE_L.cx, ISLE_L.ty, isNight, S, { showAvatar: world.bridge.waitingPlayerId !== 'p1' })}
-      ${islandGroup(p2, ISLE_R.cx, ISLE_R.ty, isNight, S, { showAvatar: world.bridge.waitingPlayerId !== 'p2' })}
+      ${islandGroup(leftP, ISLE_L.cx, ISLE_L.ty, isNight, S, { showAvatar: world.bridge.waitingPlayerId !== leftP.id })}
+      ${islandGroup(rightP, ISLE_R.cx, ISLE_R.ty, isNight, S, { showAvatar: world.bridge.waitingPlayerId !== rightP.id })}
     </g>
   </svg>`;
 }
@@ -534,11 +549,10 @@ function topbarHtml(dark = false, extraRight = '') {
   const me = getPlayer(ui.activePlayer);
   return `
     <div class="topbar">
-      <button id="switch-btn" class="switch-chip ${dark ? 'dark' : ''}">
+      <div id="profile-chip" class="switch-chip ${dark ? 'dark' : ''}" title="Locked to ${esc(me.name)} on this phone">
         ${avatarHtml(me, 'avatar-sm')}
         <span>${esc(me.name)}</span>
-        <span style="opacity:.55">⇄</span>
-      </button>
+      </div>
       <div class="topbar-right">
         ${extraRight}
         <button id="settings-btn" class="icon-pill ${dark ? 'dark' : ''}" title="Settings & Pair">⚙️</button>
@@ -557,16 +571,12 @@ function renderIslands() {
   const skyTop = manualTime ? t.top : (t.dark ? t.top : S.skyTop);
   const skyMid = manualTime ? t.mid : (t.dark ? t.mid : S.skyMid);
   const seasonThemeCfg = serverState.config?.seasonTheme || 'auto';
-  const p1 = getPlayer('p1');
-  const p2 = getPlayer('p2');
   const me = getPlayer(ui.activePlayer);
   const rv = getPlayer(otherId());
-  const s1 = serverState.scores.p1;
-  const s2 = serverState.scores.p2;
   const myS = serverState.scores[me.id];
   const rvS = serverState.scores[rv.id];
-  const tot = Math.max(1, s1.totalPoints + s2.totalPoints);
-  const p1Pct = Math.round((s1.totalPoints / tot) * 100);
+  const tot = Math.max(1, myS.totalPoints + rvS.totalPoints);
+  const myPct = Math.round((myS.totalPoints / tot) * 100);
   const daysLeft = Math.max(1, 7 - serverState.weekDates.indexOf(serverState.todayStr));
   const w = serverState.world;
   const br = w.bridge;
@@ -636,19 +646,19 @@ function renderIslands() {
 
       <section class="nx-card card-pad" style="position:relative;margin:12px 16px 0">
         <div class="scoreboard-row">
-          ${[[p1, s1, false], [p2, s2, true]].map(([p, s, right]) => `
+          ${[[me, myS, false], [rv, rvS, true]].map(([p, s, right]) => `
             <div class="score-side ${right ? 'right' : ''}">
               ${avatarHtml(p)}
               <div style="min-width:0">
-                <div style="font-size:11px;font-weight:800;color:#64748B;white-space:nowrap">${esc(p.name)}${s.totalPoints > (right ? s1.totalPoints : s2.totalPoints) ? ' 👑' : ''}</div>
+                <div style="font-size:11px;font-weight:800;color:#64748B;white-space:nowrap">${esc(p.name)}${s.totalPoints > (right ? myS.totalPoints : rvS.totalPoints) ? ' 👑' : ''}</div>
                 <div class="score-num tabular-nums" style="color:${p.color}">${s.totalPoints}<span style="font-size:12px;color:#94A3B8;font-weight:700"> pts</span></div>
               </div>
             </div>`).join('<div style="font-size:10px;font-weight:800;letter-spacing:.14em;color:#CBD5E1">VS</div>')}
         </div>
         <div class="tug-track">
-          <div style="width:${p1Pct}%;background:${playerPaint(p1)};transition:width .6s ease"></div>
+          <div style="width:${myPct}%;background:${playerPaint(me)};transition:width .6s ease"></div>
           <div class="tug-divider"></div>
-          <div style="flex:1;background:${playerPaint(p2)};transition:width .6s ease"></div>
+          <div style="flex:1;background:${playerPaint(rv)};transition:width .6s ease"></div>
         </div>
         <div style="margin-top:8px;display:flex;justify-content:space-between;font-size:11px;font-weight:700;color:#64748B">
           <span>Season ${serverState.config.seasonNum} · Week ${serverState.currentWeekMeta.week_in_season} · ${S.emoji} ${S.label}</span>
@@ -659,9 +669,9 @@ function renderIslands() {
       ${seasonBar}
 
       <div class="island-canvas">
-        ${homeSceneSvg(t, S, p1, p2, w, isDarkSky)}
-        ${isleOverlay(p1, ISLE_L)}
-        ${isleOverlay(p2, ISLE_R)}
+        ${homeSceneSvg(t, S, me, rv, w, isDarkSky)}
+        ${isleOverlay(me, ISLE_L)}
+        ${isleOverlay(rv, ISLE_R)}
         ${w.tempIsland?.isActive ? `
           <button id="open-temp-island" class="temp-isle-chip anim-bounce" style="top:${Y(214)}%">
             ${w.tempIsland.meta.emoji} ${esc(w.tempIsland.meta.name)} · ${w.tempIsland.hoursLeft}h
@@ -698,13 +708,10 @@ function renderIslands() {
 // TAB 2: GROWTH (Hold-to-Log Rings, Lineup, Mystery Quest, Score Math)
 // =========================================================================
 function renderGrowth() {
-  const p1 = getPlayer('p1');
-  const p2 = getPlayer('p2');
   const me = getPlayer(ui.activePlayer);
   const rv = getPlayer(otherId());
-  const s1 = serverState.scores.p1;
-  const s2 = serverState.scores.p2;
   const myS = serverState.scores[me.id];
+  const rvS = serverState.scores[rv.id];
   const ds = selectedDate();
   const open = isDateEditable();
 
@@ -794,7 +801,7 @@ function renderGrowth() {
       <div>
         <div class="eyebrow">${dayLabel}</div>
         <h1 class="page-title">Today's growth 🌱</h1>
-        <p class="page-sub"><span style="color:${p1.color}">${esc(p1.name)} ${s1.totalPoints} pts</span> · <span style="color:${p2.color}">${esc(p2.name)} ${s2.totalPoints} pts</span> this week</p>
+        <p class="page-sub"><span style="color:${me.color}">${esc(me.name)} ${myS.totalPoints} pts</span> · <span style="color:${rv.color}">${esc(rv.name)} ${rvS.totalPoints} pts</span> this week</p>
       </div>
 
       <section class="nx-card card-pad">
@@ -857,17 +864,17 @@ function renderGrowth() {
         ${ui.showMath ? `
           <div style="margin-top:10px;font-size:12px;display:grid;grid-template-columns:1.4fr .8fr .8fr;gap:6px;border-top:1px solid #F1F5F9;padding-top:10px" class="tabular-nums">
             <div style="font-weight:800;color:#64748B">Component</div>
-            <div style="font-weight:800;text-align:right;color:${p1.color}">${esc(p1.name)}</div>
-            <div style="font-weight:800;text-align:right;color:${p2.color}">${esc(p2.name)}</div>
-            <div>Base (40 cap)</div><div style="text-align:right">+${s1.basePoints}</div><div style="text-align:right">+${s2.basePoints}</div>
-            <div>Shared H2H (+1)</div><div style="text-align:right">+${s1.sharedBonus}</div><div style="text-align:right">+${s2.sharedBonus}</div>
-            <div>Hot Streak (+1)</div><div style="text-align:right">+${s1.streakBonus}</div><div style="text-align:right">+${s2.streakBonus}</div>
-            <div>Stretch Bonus 🌟</div><div style="text-align:right">+${s1.stretchBonus || 0}</div><div style="text-align:right">+${s2.stretchBonus || 0}</div>
-            <div>Double Down</div><div style="text-align:right">${s1.doubleDownDelta >= 0 ? '+' : ''}${s1.doubleDownDelta}</div><div style="text-align:right">${s2.doubleDownDelta >= 0 ? '+' : ''}${s2.doubleDownDelta}</div>
-            <div>Mystery Quest</div><div style="text-align:right">+${s1.questBonus}</div><div style="text-align:right">+${s2.questBonus}</div>
+            <div style="font-weight:800;text-align:right;color:${me.color}">${esc(me.name)}</div>
+            <div style="font-weight:800;text-align:right;color:${rv.color}">${esc(rv.name)}</div>
+            <div>Base (40 cap)</div><div style="text-align:right">+${myS.basePoints}</div><div style="text-align:right">+${rvS.basePoints}</div>
+            <div>Shared H2H (+1)</div><div style="text-align:right">+${myS.sharedBonus}</div><div style="text-align:right">+${rvS.sharedBonus}</div>
+            <div>Hot Streak (+1)</div><div style="text-align:right">+${myS.streakBonus}</div><div style="text-align:right">+${rvS.streakBonus}</div>
+            <div>Stretch Bonus 🌟</div><div style="text-align:right">+${myS.stretchBonus || 0}</div><div style="text-align:right">+${rvS.stretchBonus || 0}</div>
+            <div>Double Down</div><div style="text-align:right">${myS.doubleDownDelta >= 0 ? '+' : ''}${myS.doubleDownDelta}</div><div style="text-align:right">${rvS.doubleDownDelta >= 0 ? '+' : ''}${rvS.doubleDownDelta}</div>
+            <div>Mystery Quest</div><div style="text-align:right">+${myS.questBonus}</div><div style="text-align:right">+${rvS.questBonus}</div>
             <div style="font-weight:800;border-top:1px solid #E2E8F0;padding-top:6px">Total Match Score</div>
-            <div style="font-weight:800;text-align:right;border-top:1px solid #E2E8F0;padding-top:6px;color:${p1.color}">${s1.totalPoints}</div>
-            <div style="font-weight:800;text-align:right;border-top:1px solid #E2E8F0;padding-top:6px;color:${p2.color}">${s2.totalPoints}</div>
+            <div style="font-weight:800;text-align:right;border-top:1px solid #E2E8F0;padding-top:6px;color:${me.color}">${myS.totalPoints}</div>
+            <div style="font-weight:800;text-align:right;border-top:1px solid #E2E8F0;padding-top:6px;color:${rv.color}">${rvS.totalPoints}</div>
           </div>` : ''}
       </section>
 
@@ -909,8 +916,6 @@ function heatColor(hex, pts) {
 }
 
 function renderJourney() {
-  const p1 = getPlayer('p1');
-  const p2 = getPlayer('p2');
   const me = getPlayer(ui.activePlayer);
   const rv = getPlayer(otherId());
   const wkEntry = serverState.weeklyHistory.find((w) => w.weekStart === ui.mapWeek) || serverState.weeklyHistory[serverState.weeklyHistory.length - 1];
@@ -921,7 +926,7 @@ function renderJourney() {
   const gap = 62;
   const ys = dates.map((_, i) => H - 105 - i * gap);
   const pathD = ys.map((y, i) => `${i ? 'L' : 'M'}${((xs[i] / 100) * 360).toFixed(1)} ${y}`).join(' ') + ` L180 ${top - 48}`;
-  const wkWinner = wkEntry.isCurrent ? null : wkEntry.match.winnerId === 'p1' ? p1 : wkEntry.match.winnerId === 'p2' ? p2 : null;
+  const wkWinner = wkEntry.isCurrent ? null : (wkEntry.match.winnerId === 'p1' || wkEntry.match.winnerId === 'p2') ? getPlayer(wkEntry.match.winnerId) : null;
   const S = getSeason();
   const myJ = me.journey;
   const unlockedTransports = (myJ.transports || []).filter((t) => t.unlocked);
@@ -933,21 +938,21 @@ function renderJourney() {
   const nodes = dates.map((ds, i) => {
     const future = ds > serverState.todayStr;
     const today = ds === serverState.todayStr;
-    const v1 = wkEntry.p1.perDay[ds]?.totalPoints || 0;
-    const v2 = wkEntry.p2.perDay[ds]?.totalPoints || 0;
-    const dayWin = v1 === v2 ? null : v1 > v2 ? p1 : p2;
-    const both = v1 >= 5 && v2 >= 5;
+    const vMe = wkEntry[me.id]?.perDay[ds]?.totalPoints || 0;
+    const vRv = wkEntry[rv.id]?.perDay[ds]?.totalPoints || 0;
+    const dayWin = vMe === vRv ? null : vMe > vRv ? me : rv;
+    const both = vMe >= 5 && vRv >= 5;
     return `
       <button data-day-detail="${ds}" ${future ? 'disabled' : ''} class="map-node" style="left:${xs[i]}%;top:${ys[i]}px">
         ${today ? `<span class="anim-pulse-ring" style="position:absolute;inset:0;border-radius:999px;border:3px solid #fff"></span>` : ''}
-        <div class="map-node-ring" style="background:${future ? '#E2E8F0' : `linear-gradient(135deg, ${heatColor(p1.color, v1)} 50%, ${heatColor(p2.color, v2)} 50%)`}">
+        <div class="map-node-ring" style="background:${future ? '#E2E8F0' : `linear-gradient(135deg, ${heatColor(me.color, vMe)} 50%, ${heatColor(rv.color, vRv)} 50%)`}">
           <div class="map-node-core">
             ${future ? '<span style="font-size:12px">🔒</span>' : `<span style="font-size:9px;color:#64748B">${DOW[i]}</span><span style="font-size:11px">${parseDate(ds).getDate()}</span>`}
           </div>
         </div>
         ${dayWin && !future ? `<div class="anim-floaty" style="position:absolute;top:-12px;left:50%;transform:translateX(-50%)">${ICONS.crown(20, 14, dayWin.color)}</div>` : ''}
         ${both && !future ? `<div style="position:absolute;right:-6px;top:-4px">${ICONS.star(true, 18)}</div>` : ''}
-        ${!future ? `<div style="position:absolute;left:50%;transform:translateX(-50%);bottom:-20px;white-space:nowrap;padding:1px 7px;border-radius:999px;background:#fff;border:1px solid rgba(15,23,42,.08);font-size:10px;font-weight:800"><span style="color:${p1.color}">${v1}</span> · <span style="color:${p2.color}">${v2}</span></div>` : ''}
+        ${!future ? `<div style="position:absolute;left:50%;transform:translateX(-50%);bottom:-20px;white-space:nowrap;padding:1px 7px;border-radius:999px;background:#fff;border:1px solid rgba(15,23,42,.08);font-size:10px;font-weight:800"><span style="color:${me.color}">${vMe}</span> · <span style="color:${rv.color}">${vRv}</span></div>` : ''}
       </button>`;
   }).join('');
 
@@ -961,7 +966,7 @@ function renderJourney() {
   const calWeeks = [];
   for (let ws = weekStartOf(firstDs); ws <= lastDs; ws = addDays(ws, 7)) calWeeks.push(ws);
 
-  let mT1 = 0, mT2 = 0, mW1 = 0, mW2 = 0, mBoth = 0;
+  let mTMe = 0, mTRv = 0, mWMe = 0, mWRv = 0, mBoth = 0;
   const barH = (v) => (v > 0 ? Math.max(16, Math.min(100, Math.round((v / 12) * 100))) : 0);
 
   const calRows = calWeeks.map((ws) => {
@@ -971,15 +976,15 @@ function renderJourney() {
       const future = ds > serverState.todayStr;
       const today = ds === serverState.todayStr;
       const hm = serverState.heatmap[ds];
-      const v1 = hm ? hm.p1.totalPoints : (hWk?.p1.perDay[ds]?.totalPoints || 0);
-      const v2 = hm ? hm.p2.totalPoints : (hWk?.p2.perDay[ds]?.totalPoints || 0);
-      const win = v1 === v2 ? null : v1 > v2 ? p1 : p2;
-      const both = v1 >= 5 && v2 >= 5;
+      const vMe = hm ? (hm[me.id]?.totalPoints || 0) : (hWk?.[me.id]?.perDay[ds]?.totalPoints || 0);
+      const vRv = hm ? (hm[rv.id]?.totalPoints || 0) : (hWk?.[rv.id]?.perDay[ds]?.totalPoints || 0);
+      const win = vMe === vRv ? null : vMe > vRv ? me : rv;
+      const both = vMe >= 5 && vRv >= 5;
       if (inMonth && !future) {
-        mT1 += v1;
-        mT2 += v2;
-        if (v1 > v2) mW1 += 1;
-        else if (v2 > v1) mW2 += 1;
+        mTMe += vMe;
+        mTRv += vRv;
+        if (vMe > vRv) mWMe += 1;
+        else if (vRv > vMe) mWRv += 1;
         if (both) mBoth += 1;
       }
       const bar = (v, c) => v > 0
@@ -989,7 +994,7 @@ function renderJourney() {
         <button data-day-detail="${ds}" ${future ? 'disabled' : ''} class="cal-cell" style="opacity:${inMonth ? 1 : 0.32}">
           <div class="cal-bars" style="${today ? 'box-shadow:0 0 0 2.5px #F97316;' : ''}background:${future ? '#F8FAFC' : win ? hexRgba(win.color, 0.14) : '#F8FAFC'}">
             ${both && !future ? `<span style="position:absolute;top:-7px;left:50%;transform:translateX(-50%)">${ICONS.star(true, 14)}</span>` : ''}
-            ${future ? '' : bar(v1, p1.color) + bar(v2, p2.color)}
+            ${future ? '' : bar(vMe, me.color) + bar(vRv, rv.color)}
           </div>
           <span style="font-size:10px;font-weight:800;${today ? 'padding:0 5px;border-radius:999px;background:#F97316;color:#fff' : 'color:#475569'}">${parseDate(ds).getDate()}</span>
         </button>`;
@@ -997,8 +1002,8 @@ function renderJourney() {
 
     const done = ws < serverState.currentWeek;
     const live = ws === serverState.currentWeek;
-    const wWin = done && hWk ? (hWk.match.winnerId === 'p1' ? p1 : hWk.match.winnerId === 'p2' ? p2 : null) : null;
-    const scoreTxt = hWk ? `${hWk.p1.totalPoints}·${hWk.p2.totalPoints}` : shortDate(ws);
+    const wWin = done && hWk && (hWk.match.winnerId === 'p1' || hWk.match.winnerId === 'p2') ? getPlayer(hWk.match.winnerId) : null;
+    const scoreTxt = hWk ? `${hWk[me.id].totalPoints}·${hWk[rv.id].totalPoints}` : shortDate(ws);
     return `
       <div class="cal-row">
         <div class="cal-wk-badge" style="background:${wWin ? wWin.color : live ? '#FACC15' : '#F1F5F9'};color:${wWin ? '#fff' : '#0F172A'}">
@@ -1022,14 +1027,14 @@ function renderJourney() {
     }).join('')}</div>`);
   }
 
-  const m1 = p1.prestige.metrics;
-  const m2 = p2.prestige.metrics;
+  const mMe = me.prestige.metrics;
+  const mRv = rv.prestige.metrics;
   const statRows = [
-    ['Points grown', m1.totalPoints, m2.totalPoints],
-    ['Days won', m1.daysWon, m2.daysWon],
-    ['Best streak', m1.bestStreak, m2.bestStreak],
-    ['⚡ 2× landed', m1.doubleDownsWon, m2.doubleDownsWon],
-    ['Shared clears', m1.sharedClears, m2.sharedClears],
+    ['Points grown', mMe.totalPoints, mRv.totalPoints],
+    ['Days won', mMe.daysWon, mRv.daysWon],
+    ['Best streak', mMe.bestStreak, mRv.bestStreak],
+    ['⚡ 2× landed', mMe.doubleDownsWon, mRv.doubleDownsWon],
+    ['Shared clears', mMe.sharedClears, mRv.sharedClears],
   ];
 
   const openProofs = serverState.feed.filter((f) => f.type === 'proof_request' && f.target_id === me.id && !f.resolved);
@@ -1121,21 +1126,21 @@ function renderJourney() {
         </div>
         ${nodes}
         <div style="position:absolute;bottom:12px;left:12px;right:12px;display:flex;justify-content:space-between;gap:8px">
-          <div style="padding:5px 10px;border-radius:12px;background:#fff;font-size:11px;font-weight:800"><span style="color:${p1.color}">${esc(p1.name)} ${wkEntry.p1.totalPoints}</span> · <span style="color:${p2.color}">${esc(p2.name)} ${wkEntry.p2.totalPoints}</span></div>
+          <div style="padding:5px 10px;border-radius:12px;background:#fff;font-size:11px;font-weight:800"><span style="color:${me.color}">${esc(me.name)} ${wkEntry[me.id].totalPoints}</span> · <span style="color:${rv.color}">${esc(rv.name)} ${wkEntry[rv.id].totalPoints}</span></div>
           <div style="padding:5px 10px;border-radius:12px;background:#fff;font-size:10px;font-weight:800;max-width:46%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">🤝 ${esc(wkEntry.wager)}</div>
         </div>
       </section>
 
       <section class="nx-card" style="overflow:hidden">
-        <div style="height:82px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;position:relative;background:linear-gradient(90deg, ${p1.color} 50%, ${p2.color} 50%)">
+        <div style="height:82px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;position:relative;background:linear-gradient(90deg, ${me.color} 50%, ${rv.color} 50%)">
           <div style="display:flex;align-items:center;gap:8px;color:#fff">
-            ${avatarHtml(p1, 'avatar-lg')}
-            <div><div style="font-size:14px;font-weight:800">${esc(p1.name)}</div><div style="font-size:10px;opacity:.9">${esc(p1.titleName)}</div></div>
+            ${avatarHtml(me, 'avatar-lg')}
+            <div><div style="font-size:14px;font-weight:800">${esc(me.name)}</div><div style="font-size:10px;opacity:.9">${esc(me.titleName)}</div></div>
           </div>
           <div style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:42px;height:42px;border-radius:999px;background:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-style:italic;font-size:13px;box-shadow:0 4px 12px rgba(15,23,42,.2)">VS</div>
           <div style="display:flex;align-items:center;gap:8px;color:#fff;flex-direction:row-reverse;text-align:right">
-            ${avatarHtml(p2, 'avatar-lg')}
-            <div><div style="font-size:14px;font-weight:800">${esc(p2.name)}</div><div style="font-size:10px;opacity:.9">${esc(p2.titleName)}</div></div>
+            ${avatarHtml(rv, 'avatar-lg')}
+            <div><div style="font-size:14px;font-weight:800">${esc(rv.name)}</div><div style="font-size:10px;opacity:.9">${esc(rv.titleName)}</div></div>
           </div>
         </div>
         <div class="card-pad section-stack" style="gap:9px">
@@ -1145,13 +1150,13 @@ function renderJourney() {
             return `
               <div>
                 <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:800">
-                  <span style="color:${p1.color}">${x}${x > y ? ' ★' : ''}</span>
+                  <span style="color:${me.color}">${x}${x > y ? ' ★' : ''}</span>
                   <span style="font-size:11px;color:#475569">${label}</span>
-                  <span style="color:${p2.color}">${y > x ? '★ ' : ''}${y}</span>
+                  <span style="color:${rv.color}">${y > x ? '★ ' : ''}${y}</span>
                 </div>
                 <div style="margin-top:4px;display:grid;grid-template-columns:1fr 1fr;gap:4px">
-                  <div class="bar-track" style="display:flex;justify-content:flex-end"><div class="bar-fill" style="width:${Math.round((x / mx) * 100)}%;background:${playerPaint(p1)}"></div></div>
-                  <div class="bar-track"><div class="bar-fill" style="width:${Math.round((y / mx) * 100)}%;background:${playerPaint(p2)}"></div></div>
+                  <div class="bar-track" style="display:flex;justify-content:flex-end"><div class="bar-fill" style="width:${Math.round((x / mx) * 100)}%;background:${playerPaint(me)}"></div></div>
+                  <div class="bar-track"><div class="bar-fill" style="width:${Math.round((y / mx) * 100)}%;background:${playerPaint(rv)}"></div></div>
                 </div>
               </div>`;
           }).join('')}
@@ -1176,17 +1181,17 @@ function renderJourney() {
         <div class="card-pad section-stack">
           ${ui.calView === 'bars' ? `
             <div class="grid-3">
-              <div style="border-radius:16px;padding:9px;text-align:center;background:${p1.color};color:#fff">
-                <div style="font-size:17px;font-weight:800">${mT1} pts</div>
-                <div style="font-size:9px;font-weight:700;opacity:.92">${esc(p1.name)} · ${mW1}d won</div>
+              <div style="border-radius:16px;padding:9px;text-align:center;background:${me.color};color:#fff">
+                <div style="font-size:17px;font-weight:800">${mTMe} pts</div>
+                <div style="font-size:9px;font-weight:700;opacity:.92">${esc(me.name)} · ${mWMe}d won</div>
               </div>
               <div style="border-radius:16px;padding:9px;text-align:center;background:#FEF3C7;color:#92400E">
                 <div style="font-size:17px;font-weight:800">⭐ ${mBoth}</div>
                 <div style="font-size:9px;font-weight:700">Both 5+ pts</div>
               </div>
-              <div style="border-radius:16px;padding:9px;text-align:center;background:${p2.color};color:#fff">
-                <div style="font-size:17px;font-weight:800">${mT2} pts</div>
-                <div style="font-size:9px;font-weight:700;opacity:.92">${esc(p2.name)} · ${mW2}d won</div>
+              <div style="border-radius:16px;padding:9px;text-align:center;background:${rv.color};color:#fff">
+                <div style="font-size:17px;font-weight:800">${mTRv} pts</div>
+                <div style="font-size:9px;font-weight:700;opacity:.92">${esc(rv.name)} · ${mWRv}d won</div>
               </div>
             </div>
             <div style="display:flex;gap:6px"><div style="width:48px"></div><div class="cal-days" style="text-align:center;font-size:9px;font-weight:800;color:var(--teal)">${DOW.map((d) => `<span>${d}</span>`).join('')}</div></div>
@@ -1194,8 +1199,8 @@ function renderJourney() {
           ` : `
             <div style="display:flex;justify-content:space-between;align-items:center">
               <div class="seg-pill">
-                <button data-solop="p1" class="seg-opt ${ui.soloPlayer === 'p1' ? 'active' : ''}">${esc(p1.name)}</button>
-                <button data-solop="p2" class="seg-opt ${ui.soloPlayer === 'p2' ? 'active' : ''}">${esc(p2.name)}</button>
+                <button data-solop="${me.id}" class="seg-opt ${ui.soloPlayer === me.id ? 'active' : ''}">${esc(me.name)}</button>
+                <button data-solop="${rv.id}" class="seg-opt ${ui.soloPlayer === rv.id ? 'active' : ''}">${esc(rv.name)}</button>
               </div>
               <span style="font-size:11px;font-weight:700;color:#64748B">Last 12 weeks (tap any day)</span>
             </div>
@@ -1224,7 +1229,7 @@ function renderJourney() {
 
         <div style="display:flex;flex-direction:column;gap:9px">
           ${serverState.feed.filter((f) => f.type !== 'proof_request' || f.resolved).slice(0, 12).map((f) => {
-            const ac = getPlayer(f.actor_id) || p1;
+            const ac = getPlayer(f.actor_id) || me;
             const isMine = ac.id === me.id;
             const canChallenge = f.type === 'checkin' && !isMine && myProofTokens > 0;
             return `
@@ -2013,10 +2018,397 @@ function openNumericSheet(habitId) {
   draw();
 }
 
-function openLineupSheet() {
-  const p1 = getPlayer('p1');
-  const p2 = getPlayer('p2');
+const HABIT_TEMPLATES = [
+  { label: '📖 Read 10p', title: 'Read 10 pages', emoji: '📖', kind: 'numeric', cadence: 'daily', targetCount: 7, targetValue: 10, stretchOn: true, stretchValue: 50, unit: 'pages', difficulty: 2, accent: '#3FB8FF' },
+  { label: '👟 10k Steps', title: '10k Steps', emoji: '👟', kind: 'numeric', cadence: 'daily', targetCount: 7, targetValue: 10000, stretchOn: true, stretchValue: 15000, unit: 'steps', difficulty: 2, accent: '#3DCB7A' },
+  { label: '🏋️ Gym 3×/wk', title: 'Gym Workout', emoji: '🏋️', kind: 'check', cadence: 'weekly', targetCount: 3, targetValue: 1, stretchOn: false, stretchValue: 0, unit: '', difficulty: 3, accent: '#FF5E7A' },
+  { label: '📵 No Scroll', title: 'No Doomscrolling', emoji: '📵', kind: 'avoid', cadence: 'daily', targetCount: 7, targetValue: 1, stretchOn: false, stretchValue: 0, unit: '', difficulty: 2, accent: '#8C6CFF' },
+  { label: '💧 Water 2L', title: 'Drink 2L Water', emoji: '💧', kind: 'numeric', cadence: 'daily', targetCount: 7, targetValue: 2, stretchOn: true, stretchValue: 3, unit: 'liters', difficulty: 1, accent: '#0EA5E9' },
+];
+
+function closeHabitWizard() {
+  document.getElementById('habit-wizard')?.remove();
+}
+
+function openHabitWizard(existingHabit = null) {
   const me = getPlayer(ui.activePlayer);
+  const rv = getPlayer(otherId());
+  const cap = serverState.budgets.cap;
+  const openWin = serverState.config.transferWindowOpen;
+  const isEdit = Boolean(existingHabit);
+
+  const oldWkPts = existingHabit
+    ? Number(existingHabit.difficulty || 1) * (existingHabit.cadence === 'daily' ? 7 : Number(existingHabit.target_count || 3))
+    : 0;
+  const oldInMyBudget = existingHabit && (existingHabit.owner_id === me.id || existingHabit.owner_id === 'shared');
+  const baseUsed = Math.max(0, (serverState.budgets[me.id] || 0) - (oldInMyBudget ? oldWkPts : 0));
+
+  const w = {
+    step: 1,
+    ownerId: existingHabit ? existingHabit.owner_id : me.id,
+    title: existingHabit?.title || '',
+    emoji: existingHabit?.emoji || '📖',
+    kind: existingHabit?.kind || 'check',
+    cadence: existingHabit?.cadence || 'daily',
+    targetCount: Number(existingHabit?.target_count || 3),
+    targetValue: Number(existingHabit?.target_value || 10),
+    unit: existingHabit?.unit || 'pages',
+    stretchOn: Boolean(existingHabit && existingHabit.kind === 'numeric' && Number(existingHabit.stretch_value || 0) > Number(existingHabit.target_value || 0)),
+    stretchValue: Number(existingHabit?.stretch_value || 50),
+    difficulty: Number(existingHabit?.difficulty || 2),
+    accent: existingHabit?.accent || '#3FB8FF',
+  };
+
+  closeHabitWizard();
+  const root = document.createElement('div');
+  root.id = 'habit-wizard';
+  root.className = 'wiz-overlay';
+  document.body.appendChild(root);
+
+  const calcCost = () => w.difficulty * (w.cadence === 'daily' ? 7 : Number(w.targetCount || 3));
+
+  const draw = () => {
+    const isDuo = w.ownerId === 'shared';
+    const newPts = calcCost();
+    const projected = baseUsed + newPts;
+    const overCap = projected > cap;
+    const hasStretch = w.kind === 'numeric' && w.stretchOn && Number(w.stretchValue) > Number(w.targetValue);
+    const freqLabel = w.cadence === 'daily' ? 'Daily' : `${w.targetCount}×/wk`;
+    const diffName = ['', 'Easy', 'Medium', 'Hard'][w.difficulty];
+    const perCheckPts = w.difficulty + (isDuo ? 1 : 0);
+
+    let stepBody = '';
+    if (w.step === 1) {
+      stepBody = `
+        <div>
+          <label class="wiz-label">WHO IS THIS FOR?</label>
+          <div class="wiz-seg-2">
+            <button type="button" data-wiz-owner="${me.id}" class="wiz-seg-btn ${!isDuo ? 'active' : ''}">🌱 Personal (${esc(me.name)})</button>
+            <button type="button" data-wiz-owner="shared" class="wiz-seg-btn ${isDuo ? 'active duo' : ''}">🌉 Duo Pact (Bridge)</button>
+          </div>
+          ${isDuo ? `<div style="margin-top:8px;padding:9px 11px;border-radius:12px;background:#FFF7ED;border:1px solid #FED7AA;font-size:11px;font-weight:700;color:#9A3412">🤝 Duo habits build & repair the Shared Bridge, need ${esc(rv.name)}'s approval, and start tomorrow.</div>` : ''}
+        </div>
+
+        ${!isEdit ? `
+          <div>
+            <label class="wiz-label">QUICK TEMPLATES (OPTIONAL)</label>
+            <div class="wiz-tpl-strip">
+              ${HABIT_TEMPLATES.map((tpl, idx) => `<button type="button" data-wiz-tpl="${idx}" class="wiz-tpl-chip">${tpl.label}</button>`).join('')}
+            </div>
+          </div>` : ''}
+
+        <div>
+          <label class="wiz-label" for="wiz-title">HABIT NAME</label>
+          <input id="wiz-title" class="input-field" maxlength="60" placeholder="e.g. Read 10 pages, Gym, No scrolling" value="${esc(w.title)}" style="font-size:15px;padding:12px 14px" />
+        </div>
+
+        <div>
+          <label class="wiz-label">ICON</label>
+          <div class="wiz-emoji-grid">
+            ${HABIT_EMOJIS.map((em) => `<button type="button" data-wiz-emoji="${em}" class="wiz-emoji-btn ${w.emoji === em ? 'active' : ''}">${em}</button>`).join('')}
+          </div>
+        </div>`;
+    } else if (w.step === 2) {
+      stepBody = `
+        <div>
+          <label class="wiz-label">HOW DO YOU TRACK IT?</label>
+          <div class="wiz-cards-3">
+            ${[
+              ['check', '✓', 'Check-in', 'Simple yes/no'],
+              ['numeric', '🔢', 'Countable', 'Pages, steps…'],
+              ['avoid', '🚫', 'Avoid', 'Stay clean'],
+            ].map(([k, ic, title, sub]) => `
+              <button type="button" data-wiz-kind="${k}" class="wiz-pick-card ${w.kind === k ? 'active' : ''}">
+                <div style="font-size:22px">${ic}</div>
+                <div style="font-size:12px;font-weight:800;margin-top:4px">${title}</div>
+                <div style="font-size:10px;color:#64748B;margin-top:1px">${sub}</div>
+              </button>`).join('')}
+          </div>
+        </div>
+
+        ${w.kind === 'numeric' ? `
+          <div style="border-radius:18px;padding:12px;background:#F8FAFC;border:1px solid #E2E8F0;display:flex;flex-direction:column;gap:12px">
+            <div class="grid-2">
+              <div>
+                <label class="wiz-label" for="wiz-target-val">DAILY GOAL #</label>
+                <input id="wiz-target-val" type="number" min="1" class="input-field" value="${w.targetValue}" />
+              </div>
+              <div>
+                <label class="wiz-label" for="wiz-unit">UNIT</label>
+                <input id="wiz-unit" class="input-field" maxlength="20" placeholder="pages, steps, min" value="${esc(w.unit)}" />
+              </div>
+            </div>
+
+            <div style="border-radius:14px;padding:11px;background:${w.stretchOn ? '#FFFBEB' : '#FFFFFF'};border:1.5px solid ${w.stretchOn ? '#F59E0B' : '#E2E8F0'}">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <div>
+                  <div style="font-size:12px;font-weight:800;color:#92400E">🌟 Optional Stretch Goal</div>
+                  <div style="font-size:10px;color:#78350F">Standout-day bonus (+1 pt · +8 💧 · never required)</div>
+                </div>
+                <button type="button" id="wiz-stretch-toggle" class="btn-soft" style="padding:6px 12px;background:${w.stretchOn ? '#F59E0B' : '#E2E8F0'};color:${w.stretchOn ? '#FFFFFF' : '#475569'}">${w.stretchOn ? 'ON' : 'OFF'}</button>
+              </div>
+              ${w.stretchOn ? `
+                <div style="margin-top:10px">
+                  <label class="wiz-label" for="wiz-stretch-val" style="color:#92400E">STRETCH TARGET # (HIGHER THAN ${w.targetValue})</label>
+                  <input id="wiz-stretch-val" type="number" min="${Number(w.targetValue) + 1}" class="input-field" value="${w.stretchValue}" />
+                </div>` : ''}
+            </div>
+          </div>` : ''}
+
+        <div>
+          <label class="wiz-label">SCHEDULE</label>
+          <div class="wiz-seg-2">
+            <button type="button" data-wiz-cadence="daily" class="wiz-seg-btn ${w.cadence === 'daily' ? 'active' : ''}">☀️ Every Day (7×/wk)</button>
+            <button type="button" data-wiz-cadence="weekly" class="wiz-seg-btn ${w.cadence === 'weekly' ? 'active' : ''}">📅 Few Times / Week</button>
+          </div>
+          ${w.cadence === 'weekly' ? `
+            <div style="margin-top:10px">
+              <div style="font-size:11px;font-weight:700;color:#64748B">How many days per week?</div>
+              <div class="wiz-num-pills">
+                ${[1, 2, 3, 4, 5, 6].map((n) => `<button type="button" data-wiz-count="${n}" class="wiz-num-pill ${w.targetCount === n ? 'active' : ''}">${n}×</button>`).join('')}
+              </div>
+            </div>` : ''}
+        </div>`;
+    } else {
+      stepBody = `
+        <div>
+          <label class="wiz-label">LIVE PREVIEW</label>
+          <div class="wiz-preview-card">
+            <div class="wiz-ring-mini" style="border-color:${w.accent};background:${hexRgba(w.accent, 0.12)}">${w.emoji}</div>
+            <div style="flex:1;min-width:0">
+              <div style="font-size:14px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                ${esc(w.title.trim() || 'Your Habit')}${isDuo ? '<span class="pill-vs">DUO</span>' : ''}${hasStretch ? `<span class="pill-stretch">🌟 ${Number(w.stretchValue).toLocaleString()}</span>` : ''}
+              </div>
+              <div style="font-size:11px;font-weight:600;color:#64748B;margin-top:2px">
+                ${diffName} · +${perCheckPts} pt${perCheckPts > 1 ? 's' : ''} · ${freqLabel}${w.kind === 'numeric' ? ` · ${Number(w.targetValue).toLocaleString()} ${esc(w.unit)}` : ''}
+              </div>
+            </div>
+            <div style="font-size:12px;font-weight:800;color:#0F8B8D;flex-shrink:0">+${newPts}/wk</div>
+          </div>
+        </div>
+
+        <div style="border-radius:16px;padding:11px 13px;background:${overCap ? '#FEF2F2' : '#F8FAFC'};border:1px solid ${overCap ? '#FECACA' : 'rgba(15,23,42,.08)'}">
+          <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:800">
+            <span style="color:#475569">${esc(me.name)}'s Weekly Budget</span>
+            <span style="color:${overCap ? '#DC2626' : '#0F172A'}">${baseUsed} + ${newPts} = ${projected}/${cap} pts</span>
+          </div>
+          <div class="bar-track" style="margin-top:7px;height:8px">
+            <div class="bar-fill" style="width:${Math.min(100, Math.round((projected / Math.max(1, cap)) * 100))}%;background:${overCap ? '#EF4444' : w.accent}"></div>
+          </div>
+          ${overCap ? `<div style="font-size:10px;font-weight:700;color:#B91C1C;margin-top:5px">Over the ${cap} pt weekly cap — lower difficulty/frequency or bump the cap in Lineup.</div>` : ''}
+        </div>
+
+        <div>
+          <label class="wiz-label">DIFFICULTY & POINTS</label>
+          <div class="wiz-cards-3">
+            ${[
+              [1, '🌱', 'Easy', '1 pt'],
+              [2, '🔥', 'Medium', '2 pts'],
+              [3, '💪', 'Hard', '3 pts'],
+            ].map(([d, ic, lbl, pt]) => {
+              const wkCost = d * (w.cadence === 'daily' ? 7 : Number(w.targetCount || 3));
+              return `
+                <button type="button" data-wiz-diff="${d}" class="wiz-pick-card ${w.difficulty === d ? 'active' : ''}">
+                  <div style="font-size:20px">${ic}</div>
+                  <div style="font-size:12px;font-weight:800;margin-top:3px">${lbl} (${pt})</div>
+                  <div style="font-size:10px;font-weight:700;color:#0F8B8D;margin-top:2px">+${wkCost} pts/wk</div>
+                </button>`;
+            }).join('')}
+          </div>
+        </div>
+
+        <div>
+          <label class="wiz-label">RING COLOR</label>
+          <div class="wiz-swatch-row">
+            ${HABIT_ACCENTS.map((hex) => `<button type="button" data-wiz-accent="${hex}" class="wiz-swatch ${w.accent === hex ? 'active' : ''}" style="background:${hex}" aria-label="Color ${hex}"></button>`).join('')}
+          </div>
+        </div>`;
+    }
+
+    const nextLabel = w.step === 1
+      ? 'Next: Goal & Schedule →'
+      : w.step === 2
+        ? 'Next: Points & Style →'
+        : isEdit
+          ? (isDuo ? 'Save Duo Edit (Needs Approval)' : 'Save Habit Changes ✓')
+          : (isDuo ? 'Propose Duo Habit 🌉' : 'Add Habit to Lineup ✓');
+
+    root.innerHTML = `
+      <div class="wiz-head">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+          <div>
+            <div style="font-size:18px;font-weight:800">${isEdit ? '✏️ Edit Habit' : '✨ New Habit'}</div>
+            <div style="font-size:11px;color:#64748B">Step ${w.step} of 3 · ${w.step === 1 ? 'Basics & Icon' : w.step === 2 ? 'Goal & Schedule' : 'Points & Ring Style'}</div>
+          </div>
+          <button type="button" id="wiz-close" class="icon-pill">✕</button>
+        </div>
+        <div class="wiz-steps">
+          <button type="button" data-wiz-step="1" class="wiz-step-pill ${w.step === 1 ? 'now' : 'done'}">${w.step > 1 ? '✓ ' : '1. '}What</button>
+          <button type="button" data-wiz-step="2" class="wiz-step-pill ${w.step === 2 ? 'now' : w.step > 2 ? 'done' : ''}">${w.step > 2 ? '✓ ' : '2. '}Goal</button>
+          <button type="button" data-wiz-step="3" class="wiz-step-pill ${w.step === 3 ? 'now' : ''}">3. Style</button>
+        </div>
+      </div>
+
+      <div class="wiz-body">${stepBody}</div>
+
+      <div class="wiz-foot">
+        ${w.step > 1 ? `<button type="button" id="wiz-back" class="btn-soft" style="padding:12px 16px">← Back</button>` : ''}
+        <button type="button" id="wiz-next" class="nx-btn btn-primary" style="flex:1">${nextLabel}</button>
+      </div>`;
+
+    document.getElementById('wiz-close').onclick = () => closeHabitWizard();
+
+    root.querySelectorAll('[data-wiz-step]').forEach((el) => {
+      el.onclick = () => {
+        const targetStep = Number(el.dataset.wizStep);
+        if (targetStep > 1 && !w.title.trim()) {
+          toast('Give your habit a name first!');
+          return;
+        }
+        w.step = targetStep;
+        sfxTick();
+        draw();
+      };
+    });
+
+    root.querySelectorAll('[data-wiz-owner]').forEach((el) => {
+      el.onclick = () => { w.ownerId = el.dataset.wizOwner; sfxTick(); draw(); };
+    });
+    root.querySelectorAll('[data-wiz-tpl]').forEach((el) => {
+      el.onclick = () => {
+        const tpl = HABIT_TEMPLATES[Number(el.dataset.wizTpl)];
+        if (!tpl) return;
+        w.title = tpl.title;
+        w.emoji = tpl.emoji;
+        w.kind = tpl.kind;
+        w.cadence = tpl.cadence;
+        w.targetCount = tpl.targetCount;
+        w.targetValue = tpl.targetValue;
+        w.stretchOn = tpl.stretchOn;
+        w.stretchValue = tpl.stretchValue || Math.max(tpl.targetValue * 2, 20);
+        w.unit = tpl.unit;
+        w.difficulty = tpl.difficulty;
+        w.accent = tpl.accent;
+        sfxTick();
+        draw();
+      };
+    });
+    const titleInput = document.getElementById('wiz-title');
+    if (titleInput) titleInput.oninput = (e) => { w.title = e.target.value; };
+    root.querySelectorAll('[data-wiz-emoji]').forEach((el) => {
+      el.onclick = () => { w.emoji = el.dataset.wizEmoji; sfxTick(); draw(); };
+    });
+
+    root.querySelectorAll('[data-wiz-kind]').forEach((el) => {
+      el.onclick = () => { w.kind = el.dataset.wizKind; sfxTick(); draw(); };
+    });
+    const tvInput = document.getElementById('wiz-target-val');
+    if (tvInput) tvInput.oninput = (e) => { w.targetValue = Number(e.target.value || 1); };
+    const unitInput = document.getElementById('wiz-unit');
+    if (unitInput) unitInput.oninput = (e) => { w.unit = e.target.value; };
+    const stretchToggle = document.getElementById('wiz-stretch-toggle');
+    if (stretchToggle) {
+      stretchToggle.onclick = () => {
+        w.stretchOn = !w.stretchOn;
+        if (w.stretchOn && Number(w.stretchValue) <= Number(w.targetValue)) {
+          w.stretchValue = Math.max(Number(w.targetValue) * 2, Number(w.targetValue) + 5);
+        }
+        sfxTick();
+        draw();
+      };
+    }
+    const svInput = document.getElementById('wiz-stretch-val');
+    if (svInput) svInput.oninput = (e) => { w.stretchValue = Number(e.target.value || 0); };
+
+    root.querySelectorAll('[data-wiz-cadence]').forEach((el) => {
+      el.onclick = () => { w.cadence = el.dataset.wizCadence; sfxTick(); draw(); };
+    });
+    root.querySelectorAll('[data-wiz-count]').forEach((el) => {
+      el.onclick = () => { w.targetCount = Number(el.dataset.wizCount); sfxTick(); draw(); };
+    });
+
+    root.querySelectorAll('[data-wiz-diff]').forEach((el) => {
+      el.onclick = () => { w.difficulty = Number(el.dataset.wizDiff); sfxTick(); draw(); };
+    });
+    root.querySelectorAll('[data-wiz-accent]').forEach((el) => {
+      el.onclick = () => { w.accent = el.dataset.wizAccent; sfxTick(); draw(); };
+    });
+
+    const backBtn = document.getElementById('wiz-back');
+    if (backBtn) backBtn.onclick = () => { w.step = Math.max(1, w.step - 1); sfxTick(); draw(); };
+
+    document.getElementById('wiz-next').onclick = async () => {
+      if (w.step === 1) {
+        if (!w.title.trim()) {
+          toast('Give your habit a name first!');
+          document.getElementById('wiz-title')?.focus();
+          return;
+        }
+        w.step = 2;
+        sfxTick();
+        draw();
+        return;
+      }
+      if (w.step === 2) {
+        if (w.kind === 'numeric') {
+          if (!Number.isFinite(Number(w.targetValue)) || Number(w.targetValue) < 1) {
+            toast('Daily goal must be at least 1');
+            return;
+          }
+          if (w.stretchOn && Number(w.stretchValue) <= Number(w.targetValue)) {
+            toast('Stretch target must be higher than base goal');
+            return;
+          }
+        }
+        w.step = 3;
+        sfxTick();
+        draw();
+        return;
+      }
+      // Step 3 -> Submit!
+      try {
+        const nextBtn = document.getElementById('wiz-next');
+        if (nextBtn) nextBtn.disabled = true;
+        const r = await api('/api/habits', {
+          action: isEdit ? 'update' : 'create',
+          habitId: existingHabit?.id || undefined,
+          playerId: ui.activePlayer,
+          ownerId: w.ownerId,
+          title: w.title.trim(),
+          difficulty: Number(w.difficulty),
+          kind: w.kind,
+          cadence: w.cadence,
+          targetCount: w.cadence === 'daily' ? 7 : Number(w.targetCount || 3),
+          targetValue: w.kind === 'numeric' ? Math.max(1, Number(w.targetValue || 1)) : 1,
+          stretchValue: (w.kind === 'numeric' && w.stretchOn) ? Number(w.stretchValue || 0) : 0,
+          unit: w.kind === 'numeric' ? String(w.unit || '').trim() : '',
+          emoji: w.emoji,
+          accent: w.accent,
+        });
+        closeHabitWizard();
+        sfxCoin();
+        if (isDuo) {
+          toast(isEdit ? 'Duo habit edit proposed — awaiting partner approval' : 'Duo habit proposed — awaiting partner approval (starts tomorrow)');
+        } else if (openWin) {
+          toast(isEdit ? 'Habit updated! ✓' : 'Habit added to your lineup! 🌱');
+        } else {
+          toast('Proposed — waiting for partner approval');
+        }
+        applyState(r.state);
+        openLineupSheet();
+      } catch (err) {
+        toast(err.message);
+        draw();
+      }
+    };
+  };
+
+  draw();
+}
+
+function openLineupSheet() {
+  const me = getPlayer(ui.activePlayer);
+  const rv = getPlayer(otherId());
   const b = serverState.budgets;
   const openWin = serverState.config.transferWindowOpen;
   const pending = serverState.habits.filter((h) => h.approval_status === 'pending' || h.approval_status === 'pending_delete');
@@ -2031,7 +2423,7 @@ function openLineupSheet() {
     </div>
 
     <div class="grid-2">
-      ${[[p1, b.p1], [p2, b.p2]].map(([p, pts]) => `
+      ${[[me, b[me.id]], [rv, b[rv.id]]].map(([p, pts]) => `
         <div style="border-radius:16px;padding:10px;background:#F8FAFC;border:1px solid rgba(15,23,42,.07)">
           <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:800">
             <span style="color:${p.color}">${esc(p.name)}</span>
@@ -2040,6 +2432,8 @@ function openLineupSheet() {
           <div class="bar-track" style="margin-top:6px"><div class="bar-fill" style="width:${Math.min(100, Math.round((pts / b.cap) * 100))}%;background:${pts > b.cap ? '#EF4444' : p.color}"></div></div>
         </div>`).join('')}
     </div>
+
+    <button id="open-add-habit-wiz" class="nx-btn btn-primary" style="width:100%">+ Add New Habit</button>
 
     <div style="border-radius:16px;padding:11px 12px;background:${openWin ? '#ECFDF5' : '#F8FAFC'};display:flex;justify-content:space-between;align-items:center;gap:10px">
       <div>
@@ -2076,58 +2470,24 @@ function openLineupSheet() {
         const ownerLabel = h.owner_id === 'shared' ? '🌉 Duo Pact' : getPlayer(h.owner_id)?.name;
         const wkPts = h.difficulty * (h.cadence === 'daily' ? 7 : h.target_count);
         const stretchTxt = h.kind === 'numeric' && Number(h.stretch_value || 0) > Number(h.target_value || 0) ? ` · 🌟 Stretch ${Number(h.stretch_value).toLocaleString()}` : '';
+        const canManage = h.owner_id === me.id || h.owner_id === 'shared';
         return `
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:14px;background:#F8FAFC">
             <div style="min-width:0">
               <div style="font-size:12px;font-weight:800">${h.emoji} ${esc(h.title)}</div>
               <div style="font-size:10px;color:#64748B">${esc(ownerLabel)} · ${['', 'Easy 1pt', 'Med 2pt', 'Hard 3pt'][h.difficulty]} · ${h.cadence === 'daily' ? 'Daily' : `${h.target_count}x/wk`} = <b>${wkPts} pts/wk</b>${stretchTxt}</div>
             </div>
-            <button data-del-habit="${h.id}" class="btn-danger" style="padding:5px 9px">Delete</button>
+            ${canManage ? `
+              <div style="display:flex;gap:5px;flex-shrink:0">
+                <button data-edit-habit="${h.id}" class="btn-soft" style="padding:5px 9px;background:#fff;border:1px solid rgba(15,23,42,.08)" title="Edit habit">✏️</button>
+                <button data-del-habit="${h.id}" class="btn-danger" style="padding:5px 9px">Delete</button>
+              </div>` : `<span style="font-size:10px;font-weight:700;color:#94A3B8;padding:4px 8px;flex-shrink:0">${esc(rv.name)}'s</span>`}
           </div>`;
       }).join('')}
-    </div>
-
-    <form id="add-habit-form" style="border-top:1px solid #E2E8F0;padding-top:12px;display:flex;flex-direction:column;gap:8px">
-      <strong style="font-size:13px">Add New Habit</strong>
-      <input name="title" class="input-field" required placeholder="Habit name (e.g. Read 10 pages, Run 5km)" />
-      <div class="grid-2">
-        <select name="ownerId" class="input-field">
-          <option value="${me.id}">Personal (${esc(me.name)})</option>
-          <option value="shared">🌉 Duo Pact (Bridge & Shared)</option>
-        </select>
-        <select name="difficulty" class="input-field">
-          <option value="1">Easy (1 pt)</option>
-          <option value="2" selected>Medium (2 pts)</option>
-          <option value="3">Hard (3 pts)</option>
-        </select>
-      </div>
-      <div class="grid-2">
-        <select name="kind" class="input-field">
-          <option value="check">Yes / No Check-in</option>
-          <option value="numeric">Countable / Numeric Target</option>
-          <option value="avoid">Avoid / Bad Habit</option>
-        </select>
-        <select name="cadence" class="input-field">
-          <option value="daily">Daily (7x/wk)</option>
-          <option value="weekly">Weekly frequency</option>
-        </select>
-      </div>
-      <div class="grid-2">
-        <input name="targetCount" type="number" min="1" max="7" value="3" class="input-field" placeholder="Times/wk (if weekly)" title="Weekly target count" />
-        <input name="unit" class="input-field" placeholder="Unit (pages, min, steps)" />
-      </div>
-      <div class="grid-2">
-        <input name="targetValue" type="number" min="1" value="10" class="input-field" placeholder="Base Goal # (e.g. 10)" title="Base numeric goal" />
-        <input name="stretchValue" type="number" min="0" value="" class="input-field" placeholder="🌟 Optional Stretch # (e.g. 50)" title="Optional bonus stretch target" />
-      </div>
-      <div class="grid-2">
-        <select name="emoji" class="input-field">${HABIT_EMOJIS.map((e) => `<option value="${e}">${e} Icon</option>`).join('')}</select>
-        <select name="accent" class="input-field">${HABIT_ACCENTS.map((c, i) => `<option value="${c}">Color ${i + 1}</option>`).join('')}</select>
-      </div>
-      <button type="submit" class="nx-btn btn-primary">Add Habit (Duo habits await partner approval)</button>
-    </form>`);
+    </div>`);
 
   document.getElementById('sh-close').onclick = closeSheet;
+  document.getElementById('open-add-habit-wiz').onclick = () => { sfxBloop(); openHabitWizard(null); };
   document.getElementById('toggle-transfer').onclick = async () => {
     const r = await api('/api/season/transfer', { transferWindowOpen: !openWin });
     applyState(r.state);
@@ -2157,6 +2517,15 @@ function openLineupSheet() {
       openLineupSheet();
     };
   });
+  document.querySelectorAll('[data-edit-habit]').forEach((el) => {
+    el.onclick = () => {
+      const habit = serverState.habits.find((x) => x.id === el.dataset.editHabit);
+      if (habit) {
+        sfxBloop();
+        openHabitWizard(habit);
+      }
+    };
+  });
   document.querySelectorAll('[data-del-habit]').forEach((el) => {
     el.onclick = async () => {
       const r = await api('/api/habits', { action: 'delete', habitId: el.dataset.delHabit, playerId: ui.activePlayer });
@@ -2165,30 +2534,6 @@ function openLineupSheet() {
       openLineupSheet();
     };
   });
-  document.getElementById('add-habit-form').onsubmit = async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    const isDuo = fd.get('ownerId') === 'shared';
-    const r = await api('/api/habits', {
-      action: 'create',
-      playerId: ui.activePlayer,
-      ownerId: fd.get('ownerId'),
-      title: fd.get('title'),
-      difficulty: Number(fd.get('difficulty')),
-      kind: fd.get('kind'),
-      cadence: fd.get('cadence'),
-      targetCount: Number(fd.get('targetCount')),
-      targetValue: Number(fd.get('targetValue')),
-      stretchValue: Number(fd.get('stretchValue') || 0),
-      unit: fd.get('unit'),
-      emoji: fd.get('emoji'),
-      accent: fd.get('accent'),
-    });
-    sfxCoin();
-    toast(isDuo ? 'Duo habit proposed — awaiting partner approval (starts tomorrow)' : openWin ? 'Habit added!' : 'Proposed — waiting for partner approval');
-    applyState(r.state);
-    openLineupSheet();
-  };
 }
 
 function openMilestonesSheet() {
@@ -2338,13 +2683,26 @@ function openProofUploadSheet(eventId) {
 function openSettingsSheet() {
   const p1 = getPlayer('p1');
   const p2 = getPlayer('p2');
-  const inviteUrl = `${location.origin}/?player=p2&invite=${encodeURIComponent(serverState.config.inviteCode)}`;
+  const me = getPlayer(ui.activePlayer);
+  const rv = getPlayer(otherId());
+  const inviteUrl = `${location.origin}/?player=${rv.id}&invite=${encodeURIComponent(serverState.config.inviteCode)}`;
   const subs = serverState.pushSubscribers[ui.activePlayer] || 0;
 
   openSheet(`
     <div style="display:flex;justify-content:space-between;align-items:center">
       <div style="font-size:19px;font-weight:800">⚙️ Settings & Phone Pairing</div>
       <button id="sh-close" class="icon-pill">✕</button>
+    </div>
+
+    <div style="border-radius:16px;padding:10px 12px;background:#F0FDFA;border:1px solid rgba(15,139,141,.18);display:flex;align-items:center;justify-content:space-between;gap:10px">
+      <div style="display:flex;align-items:center;gap:9px">
+        ${avatarHtml(me, 'avatar-sm')}
+        <div>
+          <div style="font-size:12px;font-weight:800">Locked to ${esc(me.name)} on this phone</div>
+          <div style="font-size:10px;color:#475569">Your island always appears on the left</div>
+        </div>
+      </div>
+      <span style="font-size:14px">🔒</span>
     </div>
 
     <form id="names-form" class="grid-2">
@@ -2360,9 +2718,9 @@ function openSettingsSheet() {
     </form>
 
     <div style="border-radius:16px;padding:12px;background:#F8FAFC;display:flex;flex-direction:column;gap:8px">
-      <strong style="font-size:13px">📱 Pair Friend's Phone (Player 2)</strong>
+      <strong style="font-size:13px">📱 Pair ${esc(rv.name)}'s Phone</strong>
       <div style="font-size:11px;color:#475569;word-break:break-all">${esc(inviteUrl)}</div>
-      <button id="copy-invite" class="nx-btn btn-dark">Copy Invite Link</button>
+      <button id="copy-invite" class="nx-btn btn-dark">Copy ${esc(rv.name)}'s Invite Link</button>
     </div>
 
     <div style="border-radius:16px;padding:12px;background:#F0FDFA;display:flex;flex-direction:column;gap:8px">
@@ -2377,6 +2735,10 @@ function openSettingsSheet() {
     <div class="grid-2" style="border-top:1px solid #E2E8F0;padding-top:12px">
       <button id="clean-day-1" class="btn-danger" style="padding:11px">🧹 Clean Day 1</button>
       <button id="reset-demo" class="btn-soft" style="padding:11px">Reset Demo Data</button>
+    </div>
+
+    <div style="text-align:center;padding-top:4px">
+      <button id="unpair-phone" style="font-size:11px;font-weight:700;color:#94A3B8;text-decoration:underline;padding:6px 10px">Wrong account? Unpair this phone</button>
     </div>`);
 
   document.getElementById('sh-close').onclick = closeSheet;
@@ -2389,7 +2751,7 @@ function openSettingsSheet() {
     closeSheet();
   };
   document.getElementById('copy-invite').onclick = async () => {
-    try { await navigator.clipboard.writeText(inviteUrl); toast('Invite link copied!'); }
+    try { await navigator.clipboard.writeText(inviteUrl); toast(`${rv.name}'s invite link copied!`); }
     catch { toast('Copy the link above to share'); }
   };
   document.getElementById('enable-push').onclick = async () => {
@@ -2430,14 +2792,24 @@ function openSettingsSheet() {
     toast('Demo data restored');
     applyState(r.state);
   };
+  document.getElementById('unpair-phone').onclick = () => {
+    if (!confirm(`Unpair this phone from ${me.name}? You'll pick who's on this phone again.`)) return;
+    safeRemove('rivalup_player_locked');
+    safeRemove('rivalup_player');
+    ui.pairedPlayer = null;
+    ui.roccoOverride = null;
+    closeSheet();
+    toast('Phone unpaired');
+    render();
+  };
 }
 
 function openDayDetailSheet(ds) {
-  const p1 = getPlayer('p1');
-  const p2 = getPlayer('p2');
+  const me = getPlayer(ui.activePlayer);
+  const rv = getPlayer(otherId());
   const hm = serverState.heatmap[ds];
-  const d1 = hm?.p1 || { totalPoints: 0, items: [] };
-  const d2 = hm?.p2 || { totalPoints: 0, items: [] };
+  const dMe = hm?.[me.id] || { totalPoints: 0, items: [] };
+  const dRv = hm?.[rv.id] || { totalPoints: 0, items: [] };
   sfxTick();
   openSheet(`
     <div style="display:flex;justify-content:space-between;align-items:center">
@@ -2445,7 +2817,7 @@ function openDayDetailSheet(ds) {
       <button id="sh-close" class="icon-pill">✕</button>
     </div>
     <div class="grid-2">
-      ${[[p1, d1], [p2, d2]].map(([p, d]) => `
+      ${[[me, dMe], [rv, dRv]].map(([p, d]) => `
         <div class="nx-card" style="overflow:hidden;border-radius:18px">
           <div style="padding:12px;background:${playerPaint(p)};color:#fff;display:flex;align-items:center;gap:8px">
             ${avatarHtml(p, 'avatar-sm')}
@@ -2596,14 +2968,6 @@ function bindEvents() {
   bindPanZoomStage('studio-zoom-stage', 'studio-zoom-viewport', ui.islandZoom);
   const on = (sel, fn) => document.querySelectorAll(sel).forEach((el) => { el.onclick = (e) => fn(el, e); });
 
-  on('#switch-btn', () => {
-    ui.activePlayer = otherId();
-    safeSet('rivalup_player', ui.activePlayer);
-    ui.roccoOverride = null;
-    sfxBloop();
-    toast(`Playing as ${getPlayer(ui.activePlayer).name}`);
-    render();
-  });
   on('#settings-btn', () => openSettingsSheet());
   on('[data-tab]', (el) => { ui.tab = el.dataset.tab; sfxBloop(); render(); scrollTo({ top: 0, behavior: 'smooth' }); });
   on('[data-time]', (el) => { ui.timeMode = el.dataset.time; sfxTick(); render(); });
@@ -2771,9 +3135,61 @@ function bindEvents() {
   });
 }
 
+function renderPairingScreen() {
+  const p1 = getPlayer('p1');
+  const p2 = getPlayer('p2');
+  return `
+    <div class="pair-screen">
+      <div style="font-size:46px;line-height:1">🏝️</div>
+      <div>
+        <div class="eyebrow">RIVALUP · TWIN ISLANDS</div>
+        <h1 class="page-title" style="margin-top:4px">Who's on this phone?</h1>
+        <p style="font-size:13px;color:#64748B;margin:6px auto 0;max-width:300px;line-height:1.45">
+          Tap your profile to lock this phone to your account. Your island will always appear on the left.
+        </p>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px;margin-top:6px">
+        ${[p1, p2].map((p) => `
+          <button data-pair-pick="${p.id}" class="pair-card">
+            ${avatarHtml(p, 'avatar-lg')}
+            <div style="flex:1;min-width:0">
+              <div style="font-size:17px;font-weight:800;color:${p.color}">${esc(p.name)}</div>
+              <div style="font-size:12px;font-weight:600;color:#64748B;margin-top:2px">Lv ${p.prestige.metrics.level} · ${esc(p.titleName)}</div>
+            </div>
+            <span style="font-size:12px;font-weight:800;color:#0F8B8D">I'm ${esc(p.name)} →</span>
+          </button>`).join('')}
+      </div>
+      <p style="font-size:11px;color:#94A3B8;margin:4px 0 0">You can unpair anytime inside ⚙️ Settings.</p>
+    </div>`;
+}
+
 function render() {
   if (!serverState || !Array.isArray(serverState.players) || !serverState.players.length) return;
   const root = document.getElementById('app-root');
+  const dockWrap = document.querySelector('.dock-wrap');
+
+  if (!ui.pairedPlayer) {
+    if (dockWrap) dockWrap.classList.add('hidden');
+    root.innerHTML = `<div class="anim-page">${renderPairingScreen()}</div>`;
+    document.querySelectorAll('[data-pair-pick]').forEach((el) => {
+      el.onclick = () => {
+        const pid = el.dataset.pairPick;
+        if (pid !== 'p1' && pid !== 'p2') return;
+        ui.pairedPlayer = pid;
+        ui.activePlayer = pid;
+        ui.soloPlayer = pid;
+        ui.roccoOverride = null;
+        safeSet('rivalup_player_locked', pid);
+        safeSet('rivalup_player', pid);
+        sfxCoin();
+        toast(`Locked to ${getPlayer(pid).name}! 🔒`);
+        render();
+      };
+    });
+    return;
+  }
+
+  if (dockWrap) dockWrap.classList.remove('hidden');
   const html = ui.tab === 'island' ? renderIslands()
     : ui.tab === 'growth' ? renderGrowth()
     : ui.tab === 'journey' ? renderJourney()
