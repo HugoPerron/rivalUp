@@ -320,10 +320,33 @@ export function habitAppliesToPlayer(habit, playerId) {
   return habit.owner_id === 'shared' || habit.owner_id === playerId;
 }
 
+export const WEEKLY_STREAK_BONUS_POINTS = 3;
+
+// Every habit is worth difficulty x 7 per week when fully completed, regardless of cadence.
 export function habitWeeklyBudget(habit) {
   const pts = DIFFICULTY_POINTS[habit.difficulty] || 1;
-  const count = habit.cadence === 'daily' ? 7 : Math.max(1, Number(habit.target_count || 1));
-  return pts * count;
+  return pts * 7;
+}
+
+// Weekly habit session payout: floor(total / target) per session, and the session that
+// completes the target tops up the remainder so a full week is exactly difficulty x 7.
+// Sessions beyond the target pay 0.
+export function weeklySessionPoints(habit, sessionNumber) {
+  const total = habitWeeklyBudget(habit);
+  const target = Math.max(1, Number(habit.target_count || 1));
+  if (sessionNumber < 1 || sessionNumber > target) return 0;
+  const per = Math.floor(total / target);
+  return sessionNumber === target ? total - per * (target - 1) : per;
+}
+
+function weeklyTargetHitInWeek(habit, playerId, weekStart, checkins) {
+  const dates = new Set(getWeekDates(weekStart));
+  const target = Math.max(1, Number(habit.target_count || 1));
+  let count = 0;
+  for (const c of checkins) {
+    if (c.habit_id === habit.id && c.player_id === playerId && c.status === 'completed' && dates.has(c.date_str)) count += 1;
+  }
+  return count >= target;
 }
 
 export function calculatePlayerWeeklyBudget(habits, playerId, { includePending = false } = {}) {
@@ -439,11 +462,12 @@ export function scorePlayerWeek({
       const target = Math.max(1, Number(habit.target_count || 1));
       withinWeeklyCap = newCount <= target;
       if (withinWeeklyCap) {
-        earnedBase = diffPts;
+        earnedBase = weeklySessionPoints(habit, newCount);
         if (isShared) earnedShared = SHARED_BONUS_POINTS;
       }
-      if (newCount === target) {
-        earnedStreak = HOT_STREAK_BONUS_POINTS;
+      // Weekly streak: no bonus in week 1; +3 every consecutive completed week from week 2 onward
+      if (newCount === target && weeklyTargetHitInWeek(habit, playerId, addDays(weekStart, -7), checkins)) {
+        earnedStreak = WEEKLY_STREAK_BONUS_POINTS;
       }
       streakLen = newCount;
     } else {
