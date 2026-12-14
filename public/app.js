@@ -140,21 +140,26 @@ const selectedDate = () => (ui.dayMode === 'today' ? serverState.todayStr : serv
 const isDateEditable = () => (ui.dayMode === 'today' ? serverState.editability.today.editable : serverState.editability.yesterday.editable);
 const playerPaint = (p) => p.colorGradient || p.color;
 
-// Every habit is worth difficulty x 7 per week; weekly habits split it across sessions,
-// with the target-completing session topping up the remainder.
+// Every habit is worth difficulty x 7 per week. Weekly habits (50/50 model): half is spread across
+// sessions (rounded to 0.5), the other half is a bonus paid on the session that hits the target.
 const habitWeekTotal = (difficulty) => Number(difficulty || 1) * 7;
 function weeklySessionPts(difficulty, targetCount, sessionNumber) {
   const total = habitWeekTotal(difficulty);
   const target = Math.max(1, Number(targetCount || 1));
   if (sessionNumber < 1 || sessionNumber > target) return 0;
-  const per = Math.floor(total / target);
-  return sessionNumber === target ? total - per * (target - 1) : per;
+  const pool = total / 2;
+  let per = Math.round((pool / target) * 2) / 2;
+  if (per * (target - 1) > pool) per = Math.floor((pool / target) * 2) / 2;
+  if (sessionNumber < target) return per;
+  return pool - per * (target - 1) + (total - pool);
 }
+// e.g. "3.5/session + 10.5 bonus" (or "21 in one go" for 1x/wk)
 function sessionPtsLabel(difficulty, targetCount) {
   const target = Math.max(1, Number(targetCount || 1));
-  const first = weeklySessionPts(difficulty, target, 1);
-  const last = weeklySessionPts(difficulty, target, target);
-  return first === last ? `${first}` : `${first}–${last}`;
+  const total = habitWeekTotal(difficulty);
+  if (target === 1) return `${total} in one go`;
+  const per = weeklySessionPts(difficulty, target, 1);
+  return `${per}/session + ${total / 2} bonus`;
 }
 
 function avatarHtml(p, cls = '') {
@@ -785,11 +790,16 @@ function renderGrowth() {
     const basePts = isWeekly ? weeklySessionPts(h.difficulty, target, sessionNo) : h.difficulty;
     const reward = basePts + (hasDD && basePts > 0 ? h.difficulty : 0) + (h.owner_id === 'shared' && basePts > 0 ? 1 : 0);
     const hasStretch = h.kind === 'numeric' && Number(h.stretch_value || 0) > Number(h.target_value || 0);
+    const isFinalSession = isWeekly && sessionNo === target;
     const metaTxt = isWeekly
       ? (wkDone >= target && !done
           ? `✓ Week complete · ${wkDone}/${target} sessions`
-          : `+${reward} pts/session · This week: ${wkDone}/${target} sessions`)
-      : `+${reward} pts`;
+          : isFinalSession
+            ? `+${reward} pts${target > 1 ? ' (incl. finish bonus)' : ''} · ${wkDone}/${target} sessions`
+            : `+${reward} pts now · finish ${target}/${target} for +${habitWeekTotal(h.difficulty) / 2} bonus · ${wkDone}/${target} done`)
+      : h.kind === 'numeric'
+        ? `+${reward} pts · ½ at ${Number(h.target_value / 2).toLocaleString()} ${esc(h.unit || '')}`
+        : `+${reward} pts`;
     return `
       <div class="habit-row">
         <div class="habit-icon-box" style="background:${hexRgba(h.accent, 0.15)}">${h.emoji || '⭐'}</div>
@@ -2016,7 +2026,15 @@ function openNumericSheet(habitId) {
           <div class="tabular-nums" style="font-size:36px;font-weight:800;min-width:130px">${val.toLocaleString()}</div>
           <button id="num-plus" class="icon-pill" style="width:46px;height:46px;font-size:22px;font-weight:800">+</button>
         </div>
-        <div class="bar-track" style="margin-top:12px;height:10px;background:#fff"><div class="bar-fill" style="width:${Math.min(100, Math.round((val / Math.max(1, h.target_value)) * 100))}%;background:${hit ? '#22C55E' : h.accent}"></div></div>
+        <div class="bar-track" style="margin-top:12px;height:10px;background:#fff;position:relative">
+          <div class="bar-fill" style="width:${Math.min(100, Math.round((val / Math.max(1, h.target_value)) * 100))}%;background:${hit ? '#22C55E' : h.accent}"></div>
+          ${h.cadence !== 'weekly' ? '<div style="position:absolute;left:50%;top:-3px;bottom:-3px;width:2px;background:#0F172A;opacity:.35"></div>' : ''}
+        </div>
+        ${h.cadence !== 'weekly' ? `
+          <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;color:#64748B;margin-top:6px">
+            <span style="color:${val >= h.target_value / 2 ? '#16A34A' : '#64748B'}">${val >= h.target_value / 2 ? '✓' : '○'} ½ at ${Number(h.target_value / 2).toLocaleString()}: +${h.difficulty / 2} pts</span>
+            <span style="color:${hit ? '#16A34A' : '#64748B'}">${hit ? '✓' : '○'} Full at ${Number(h.target_value).toLocaleString()}: +${h.difficulty} pts</span>
+          </div>` : ''}
         ${hasStretch ? `
           <div style="margin-top:12px;padding:10px;border-radius:14px;background:${hitStretch ? '#FEF3C7' : '#FFFDF7'};border:1px solid ${hitStretch ? '#F59E0B' : 'rgba(15,23,42,.08)'}">
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:800;color:#B45309">
@@ -2033,7 +2051,7 @@ function openNumericSheet(habitId) {
       <input id="num-note" class="input-field" placeholder="Optional quick note…" value="${esc(note)}"/>
       <div style="display:flex;gap:8px">
         ${ex ? `<button id="num-clear" class="btn-danger" style="padding:12px 14px">Uncheck</button>` : ''}
-        <button id="num-save" class="nx-btn btn-primary" style="flex:1">${hitStretch ? 'Log Stretch Goal! 🌟' : hit ? 'Log & Grow Island 🌱' : 'Save Progress'}</button>
+        <button id="num-save" class="nx-btn btn-primary" style="flex:1">${hitStretch ? 'Log Stretch Goal! 🌟' : hit ? 'Log & Grow Island 🌱' : (h.cadence !== 'weekly' && val >= h.target_value / 2) ? `Save Halfway (+${h.difficulty / 2} pts)` : 'Save Progress'}</button>
       </div>`);
     document.getElementById('sh-close').onclick = closeSheet;
     document.getElementById('num-note').oninput = (e) => { note = e.target.value; };
@@ -2107,7 +2125,7 @@ function openHabitWizard(existingHabit = null) {
     const freqLabel = w.cadence === 'daily' ? 'Daily' : `${w.targetCount}×/wk`;
     const diffName = ['', 'Easy', 'Medium', 'Hard'][w.difficulty];
     const perCheckLabel = w.cadence === 'weekly'
-      ? `+${sessionPtsLabel(w.difficulty, w.targetCount)}${isDuo ? ' (+1 Duo)' : ''} pts/session`
+      ? `${sessionPtsLabel(w.difficulty, w.targetCount)}${isDuo ? ' (+1 Duo each)' : ''}`
       : `+${w.difficulty + (isDuo ? 1 : 0)} pt${w.difficulty + (isDuo ? 1 : 0) > 1 ? 's' : ''}/day`;
 
     let stepBody = '';
@@ -2172,7 +2190,7 @@ function openHabitWizard(existingHabit = null) {
                 ${[1, 2, 3, 4, 5, 6].map((n) => `<button type="button" data-wiz-count="${n}" class="wiz-num-pill ${w.targetCount === n ? 'active' : ''}">${n}×</button>`).join('')}
               </div>
               <div style="margin-top:8px;padding:8px 10px;border-radius:12px;background:#F0FDFA;font-size:11px;font-weight:700;color:#0F766E">
-                Worth the same as a daily habit: ${habitWeekTotal(w.difficulty)} pts/wk split over ${w.targetCount} session${w.targetCount > 1 ? 's' : ''} (+${sessionPtsLabel(w.difficulty, w.targetCount)} each). Hit it 2+ weeks in a row for a +3 weekly streak bonus.
+                Worth the same as a daily habit: ${habitWeekTotal(w.difficulty)} pts/wk. ${w.targetCount > 1 ? `Half is earned across your sessions (+${weeklySessionPts(w.difficulty, w.targetCount, 1)} each), the other half (+${habitWeekTotal(w.difficulty) / 2}) as a bonus when you hit ${w.targetCount}/${w.targetCount}.` : 'All of it is earned in your one session.'} Hit it 2+ weeks in a row for a +3 weekly streak bonus.
               </div>
             </div>` : ''}
         </div>
@@ -2244,7 +2262,9 @@ function openHabitWizard(existingHabit = null) {
               [3, '💪', 'Hard', '3 pts'],
             ].map(([d, ic, lbl, pt]) => {
               const wkCost = habitWeekTotal(d);
-              const sub = w.cadence === 'weekly' ? `+${sessionPtsLabel(d, w.targetCount)}/session · ${wkCost}/wk` : `${pt}/day · ${wkCost}/wk`;
+              const sub = w.cadence === 'weekly'
+                ? (Number(w.targetCount) > 1 ? `+${weeklySessionPts(d, w.targetCount, 1)}/session · +${wkCost / 2} finish` : `${wkCost} in one go`)
+                : `${pt}/day · ${wkCost}/wk`;
               return `
                 <button type="button" data-wiz-diff="${d}" class="wiz-pick-card ${w.difficulty === d ? 'active' : ''}">
                   <div style="font-size:20px">${ic}</div>
@@ -2511,7 +2531,7 @@ function openLineupSheet() {
         const canManage = h.owner_id === me.id || h.owner_id === 'shared';
         const cadenceTxt = h.cadence === 'daily'
           ? `Daily (${h.difficulty}/day)`
-          : `${h.target_count}×/wk (+${sessionPtsLabel(h.difficulty, h.target_count)}/session)`;
+          : `${h.target_count}×/wk (${sessionPtsLabel(h.difficulty, h.target_count)})`;
         return `
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:14px;background:#F8FAFC">
             <div style="min-width:0">
@@ -2913,6 +2933,12 @@ async function submitCheckin(habitId, status, numericValue = 1, note = '') {
       confetti('#F59E0B');
       showBanner('🌟', 'STRETCH GOAL!', r.duoStretchBonus ? 'DUO STRETCH! +15 🪙 & +8 🧱' : '+1 pt · +8 💧 · +0.35 Trek', '#D97706');
       setTimeout(() => { ui.gain = null; render(); }, 1450);
+    } else if (r.gain > 0 && status === 'progress') {
+      ui.gain = { playerId: me.id, pts: r.gain };
+      ui.bubble = { playerId: me.id, text: `Halfway there! +${r.gain} pts 🌱` };
+      sfxCoin();
+      showBanner('🌗', 'Halfway there!', `+${r.gain} pts · finish for the rest`, me.color);
+      setTimeout(() => { ui.gain = null; render(); }, 1350);
     } else if (r.gain > 0) {
       ui.gain = { playerId: me.id, pts: r.gain };
       ui.bubble = { playerId: me.id, text: `+${r.gain} pts! Island growing 🌱` };
