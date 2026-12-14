@@ -20,9 +20,7 @@ const sampleHabits = [
 ];
 
 test('Every habit costs difficulty x 7 toward the weekly budget regardless of cadence', () => {
-  // p1: Gym Hard 21 + Steps Med 14 + Study Easy 7 + No Scroll Med 14 = 56
   assert.equal(calculatePlayerWeeklyBudget(sampleHabits, 'p1'), 56);
-  // p2: Gym 21 + Steps 14 + Read 7 + No Sugar 14 = 56
   assert.equal(calculatePlayerWeeklyBudget(sampleHabits, 'p2'), 56);
 });
 
