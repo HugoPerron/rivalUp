@@ -328,16 +328,25 @@ export function habitWeeklyBudget(habit) {
   return pts * 7;
 }
 
-// Weekly habit session payout: floor(total / target) per session, and the session that
-// completes the target tops up the remainder so a full week is exactly difficulty x 7.
-// Sessions beyond the target pay 0.
+// Weekly habit session payout (50/50 model):
+// - Half the weekly value (difficulty x 7) is spread across sessions, rounded to the nearest 0.5.
+// - The session that hits the target absorbs any rounding leftover AND earns the other half as a
+//   completion bonus, so a full week is always exactly difficulty x 7.
+// - Sessions beyond the target pay 0.
+const roundHalf = (v) => Math.round(v * 2) / 2;
 export function weeklySessionPoints(habit, sessionNumber) {
   const total = habitWeeklyBudget(habit);
   const target = Math.max(1, Number(habit.target_count || 1));
   if (sessionNumber < 1 || sessionNumber > target) return 0;
-  const per = Math.floor(total / target);
-  return sessionNumber === target ? total - per * (target - 1) : per;
+  const pool = total / 2;
+  let per = roundHalf(pool / target);
+  if (per * (target - 1) > pool) per = Math.floor((pool / target) * 2) / 2;
+  if (sessionNumber < target) return per;
+  return pool - per * (target - 1) + (total - pool);
 }
+
+// Daily countable habits earn half their points once at least 50% of the daily goal is logged.
+export const PARTIAL_CREDIT_RATIO = 0.5;
 
 function weeklyTargetHitInWeek(habit, playerId, weekStart, checkins) {
   const dates = new Set(getWeekDates(weekStart));
@@ -440,7 +449,44 @@ export function scorePlayerWeek({
 
   for (const c of weekCheckins) {
     const habit = habitById.get(c.habit_id);
-    if (!habit || c.status !== 'completed') continue;
+    if (!habit) continue;
+
+    // Partial credit: daily countable habit logged at >= 50% of its goal earns half the points.
+    if (
+      c.status === 'progress' &&
+      habit.kind === 'numeric' &&
+      habit.cadence !== 'weekly' &&
+      Number(c.numeric_value || 0) >= Number(habit.target_value || 1) * PARTIAL_CREDIT_RATIO
+    ) {
+      const partialPts = (DIFFICULTY_POINTS[habit.difficulty] || 1) * PARTIAL_CREDIT_RATIO;
+      const bucket = perDay[c.date_str];
+      basePoints += partialPts;
+      bucket.basePoints += partialPts;
+      bucket.totalPoints += partialPts;
+      bucket.items.push({
+        habitId: habit.id,
+        title: `${habit.title} (½)`,
+        kind: habit.kind,
+        isShared: habit.owner_id === 'shared',
+        difficulty: habit.difficulty,
+        basePoints: partialPts,
+        sharedBonus: 0,
+        streakBonus: 0,
+        stretchBonus: 0,
+        stretchHit: false,
+        doubleDownDelta: 0,
+        totalPoints: partialPts,
+        streakLen: 0,
+        withinWeeklyCap: true,
+        partial: true,
+        numericValue: c.numeric_value,
+        note: c.note,
+        photoUrl: c.photo_url,
+        checkinId: c.id,
+      });
+      continue;
+    }
+    if (c.status !== 'completed') continue;
 
     const diffPts = DIFFICULTY_POINTS[habit.difficulty] || 1;
     const isShared = habit.owner_id === 'shared';
