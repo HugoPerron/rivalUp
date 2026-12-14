@@ -20,7 +20,9 @@ const sampleHabits = [
 ];
 
 test('Every habit costs difficulty x 7 toward the weekly budget regardless of cadence', () => {
+  // p1: Gym Hard 21 + Steps Med 14 + Study Easy 7 + No Scroll Med 14 = 56
   assert.equal(calculatePlayerWeeklyBudget(sampleHabits, 'p1'), 56);
+  // p2: Gym 21 + Steps 14 + Read 7 + No Sugar 14 = 56
   assert.equal(calculatePlayerWeeklyBudget(sampleHabits, 'p2'), 56);
 });
 
@@ -59,13 +61,14 @@ test('Scoring engine handles partial progress, Double Down win + locked miss (-1
     now,
   });
 
-  assert.equal(res.basePoints, 2 * 3 + 7); // 13 (gym session 1 of 3 Hard = floor(21/3) = 7)
-  assert.equal(res.sharedBonus, 4); // 3 steps + 1 gym
+  // Steps Mon-Wed 2+2+2, Thu partial 6000/10000 (>= 50%) = +1, Gym session 1 of 3 Hard = 3.5
+  assert.equal(res.basePoints, 2 * 3 + 1 + 3.5); // 10.5
+  assert.equal(res.sharedBonus, 4); // 3 steps + 1 gym (partial earns no shared bonus)
   assert.equal(res.streakBonus, 1); // Wed steps Day 3
   assert.equal(res.doubleDownDelta, 3 - 1); // +2 (Double Down stays tied to difficulty)
   assert.equal(res.questBonus, 4); // High Roller won
-  assert.equal(res.totalPoints, 13 + 4 + 1 + 2 + 4);
-  assert.equal(res.perDay['2026-12-10'].totalPoints, 0); // partial progress = 0 pts
+  assert.equal(res.totalPoints, 10.5 + 4 + 1 + 2 + 4);
+  assert.equal(res.perDay['2026-12-10'].totalPoints, 1); // partial progress >= 50% = half pts
 });
 
 test('3-step tie-breaker resolves Shared Bonus -> Base % -> Split Crown', () => {
@@ -261,16 +264,44 @@ test('Countable habit Stretch Goal awards +1 bonus pt (capped at 2x/habit/week) 
   assert.ok(journey.nodeProgress > 4); // base 4.0 + stretch bonus steps
 });
 
-test('Weekly sessions split difficulty x 7 with whole numbers; final session tops up; extras pay 0', async () => {
+test('Weekly 50/50: half spread over sessions (0.5 steps), half paid as bonus on the target session', async () => {
   const { weeklySessionPoints } = await import('../src/scoring.mjs');
+  const hard3 = { difficulty: 3, cadence: 'weekly', target_count: 3 };
+  assert.deepEqual([1, 2, 3, 4].map((n) => weeklySessionPoints(hard3, n)), [3.5, 3.5, 14, 0]);
   const easy3 = { difficulty: 1, cadence: 'weekly', target_count: 3 };
-  assert.deepEqual([1, 2, 3, 4].map((n) => weeklySessionPoints(easy3, n)), [2, 2, 3, 0]);
+  assert.deepEqual([1, 2, 3].map((n) => weeklySessionPoints(easy3, n)), [1, 1, 5]);
   const hard4 = { difficulty: 3, cadence: 'weekly', target_count: 4 };
-  assert.deepEqual([1, 2, 3, 4].map((n) => weeklySessionPoints(hard4, n)), [5, 5, 5, 6]);
-  const hard1 = { difficulty: 3, cadence: 'weekly', target_count: 1 };
-  assert.equal(weeklySessionPoints(hard1, 1), 21);
-  const med6 = { difficulty: 2, cadence: 'weekly', target_count: 6 };
-  assert.equal([1, 2, 3, 4, 5, 6].reduce((s, n) => s + weeklySessionPoints(med6, n), 0), 14);
+  assert.deepEqual([1, 2, 3, 4].map((n) => weeklySessionPoints(hard4, n)), [2.5, 2.5, 2.5, 13.5]);
+  assert.equal(weeklySessionPoints({ difficulty: 3, cadence: 'weekly', target_count: 1 }, 1), 21);
+  // Invariants for every combo: full week = difficulty x 7, all values >= 0 and multiples of 0.5,
+  // and the target session always pays at least half the week.
+  for (let d = 1; d <= 3; d++) {
+    for (let t = 1; t <= 6; t++) {
+      const h = { difficulty: d, cadence: 'weekly', target_count: t };
+      const vals = Array.from({ length: t }, (_, i) => weeklySessionPoints(h, i + 1));
+      assert.equal(vals.reduce((a, b) => a + b, 0), d * 7, `d=${d} t=${t}`);
+      for (const v of vals) assert.ok(v >= 0 && Number.isInteger(v * 2), `d=${d} t=${t} v=${v}`);
+      assert.ok(vals[t - 1] >= (d * 7) / 2);
+    }
+  }
+});
+
+test('Daily countable habit: >= 50% of goal earns half points, full goal earns all, < 50% earns 0', () => {
+  const habits = [
+    { id: 'r', owner_id: 'p1', title: 'Read', kind: 'numeric', cadence: 'daily', target_count: 7, target_value: 10, difficulty: 3, active: 1, approval_status: 'approved' },
+  ];
+  const now = new Date(2026, 11, 20, 20, 0, 0);
+  const checkins = [
+    { id: 'a', habit_id: 'r', player_id: 'p1', date_str: '2026-12-07', status: 'progress', numeric_value: 5 },
+    { id: 'b', habit_id: 'r', player_id: 'p1', date_str: '2026-12-08', status: 'progress', numeric_value: 4 },
+    { id: 'c', habit_id: 'r', player_id: 'p1', date_str: '2026-12-09', status: 'completed', numeric_value: 10 },
+  ];
+  const res = scorePlayerWeek({ playerId: 'p1', weekStart: '2026-12-07', habits, checkins, doubleDowns: [], questId: 'high_roller', weeklyBaseBudget: 40, now });
+  assert.equal(res.perDay['2026-12-07'].totalPoints, 1.5);
+  assert.equal(res.perDay['2026-12-08'].totalPoints, 0);
+  assert.equal(res.perDay['2026-12-09'].basePoints, 3);
+  assert.equal(res.basePoints, 4.5);
+  assert.equal(res.streakBonus, 0); // partial days don't build streaks
 });
 
 test('Weekly habit: full week = difficulty x 7, no streak bonus in week 1, +3 from 2nd consecutive week', () => {
