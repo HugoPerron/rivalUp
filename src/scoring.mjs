@@ -1037,4 +1037,4 @@ export function buildHeatmapDays({
   }
 
   return days;
-}
+} 
