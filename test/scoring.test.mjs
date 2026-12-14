@@ -324,4 +324,4 @@ test('Weekly habit: full week = difficulty x 7, no streak bonus in week 1, +3 fr
   const wkGap = [mk('d', '2026-12-14'), mk('e', '2026-12-15'), mk('f', '2026-12-16')];
   const r3 = scorePlayerWeek({ playerId: 'p1', weekStart: '2026-12-14', habits, checkins: wkGap, doubleDowns: [], questId: 'high_roller', weeklyBaseBudget: 40, now });
   assert.equal(r3.streakBonus, 0);
-});
+}); 
