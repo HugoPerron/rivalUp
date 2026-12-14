@@ -19,9 +19,11 @@ const sampleHabits = [
   { id: 'h_sugar', owner_id: 'p2', title: 'No Sugar', kind: 'avoid', cadence: 'weekly', target_count: 5, target_value: 1, difficulty: 2, active: 1, approval_status: 'approved' },
 ];
 
-test('Salary cap budget equals exact 40 base pts/week for both Hugo and Luis', () => {
-  assert.equal(calculatePlayerWeeklyBudget(sampleHabits, 'p1'), 40);
-  assert.equal(calculatePlayerWeeklyBudget(sampleHabits, 'p2'), 40);
+test('Every habit costs difficulty x 7 toward the weekly budget regardless of cadence', () => {
+  // p1: Gym Hard 21 + Steps Med 14 + Study Easy 7 + No Scroll Med 14 = 56
+  assert.equal(calculatePlayerWeeklyBudget(sampleHabits, 'p1'), 56);
+  // p2: Gym 21 + Steps 14 + Read 7 + No Sugar 14 = 56
+  assert.equal(calculatePlayerWeeklyBudget(sampleHabits, 'p2'), 56);
 });
 
 test('Morning grace period allows yesterday before 12:00 PM and locks at noon', () => {
@@ -59,12 +61,12 @@ test('Scoring engine handles partial progress, Double Down win + locked miss (-1
     now,
   });
 
-  assert.equal(res.basePoints, 2 * 3 + 3); // 9
+  assert.equal(res.basePoints, 2 * 3 + 7); // 13 (gym session 1 of 3 Hard = floor(21/3) = 7)
   assert.equal(res.sharedBonus, 4); // 3 steps + 1 gym
   assert.equal(res.streakBonus, 1); // Wed steps Day 3
-  assert.equal(res.doubleDownDelta, 3 - 1); // +2
+  assert.equal(res.doubleDownDelta, 3 - 1); // +2 (Double Down stays tied to difficulty)
   assert.equal(res.questBonus, 4); // High Roller won
-  assert.equal(res.totalPoints, 9 + 4 + 1 + 2 + 4);
+  assert.equal(res.totalPoints, 13 + 4 + 1 + 2 + 4);
   assert.equal(res.perDay['2026-12-10'].totalPoints, 0); // partial progress = 0 pts
 });
 
@@ -261,3 +263,36 @@ test('Countable habit Stretch Goal awards +1 bonus pt (capped at 2x/habit/week) 
   assert.ok(journey.nodeProgress > 4); // base 4.0 + stretch bonus steps
 });
 
+test('Weekly sessions split difficulty x 7 with whole numbers; final session tops up; extras pay 0', async () => {
+  const { weeklySessionPoints } = await import('../src/scoring.mjs');
+  const easy3 = { difficulty: 1, cadence: 'weekly', target_count: 3 };
+  assert.deepEqual([1, 2, 3, 4].map((n) => weeklySessionPoints(easy3, n)), [2, 2, 3, 0]);
+  const hard4 = { difficulty: 3, cadence: 'weekly', target_count: 4 };
+  assert.deepEqual([1, 2, 3, 4].map((n) => weeklySessionPoints(hard4, n)), [5, 5, 5, 6]);
+  const hard1 = { difficulty: 3, cadence: 'weekly', target_count: 1 };
+  assert.equal(weeklySessionPoints(hard1, 1), 21);
+  const med6 = { difficulty: 2, cadence: 'weekly', target_count: 6 };
+  assert.equal([1, 2, 3, 4, 5, 6].reduce((s, n) => s + weeklySessionPoints(med6, n), 0), 14);
+});
+
+test('Weekly habit: full week = difficulty x 7, no streak bonus in week 1, +3 from 2nd consecutive week', () => {
+  const habits = [
+    { id: 'g', owner_id: 'p1', title: 'Gym', kind: 'check', cadence: 'weekly', target_count: 3, target_value: 1, difficulty: 3, active: 1, approval_status: 'approved' },
+  ];
+  const mk = (id, d) => ({ id, habit_id: 'g', player_id: 'p1', date_str: d, status: 'completed', numeric_value: 1 });
+  const now = new Date(2026, 11, 20, 20, 0, 0);
+  const wk1 = [mk('a', '2026-12-07'), mk('b', '2026-12-09'), mk('c', '2026-12-11'), mk('x', '2026-12-12')];
+  const r1 = scorePlayerWeek({ playerId: 'p1', weekStart: '2026-12-07', habits, checkins: wk1, doubleDowns: [], questId: 'high_roller', weeklyBaseBudget: 40, now });
+  assert.equal(r1.basePoints, 21); // 7 + 7 + 7, 4th session pays 0
+  assert.equal(r1.streakBonus, 0); // week 1: no weekly streak bonus
+
+  const wk2 = [...wk1, mk('d', '2026-12-14'), mk('e', '2026-12-15'), mk('f', '2026-12-16')];
+  const r2 = scorePlayerWeek({ playerId: 'p1', weekStart: '2026-12-14', habits, checkins: wk2, doubleDowns: [], questId: 'high_roller', weeklyBaseBudget: 40, now });
+  assert.equal(r2.basePoints, 21);
+  assert.equal(r2.streakBonus, 3); // consecutive week -> +3
+
+  // Missed previous week -> no bonus
+  const wkGap = [mk('d', '2026-12-14'), mk('e', '2026-12-15'), mk('f', '2026-12-16')];
+  const r3 = scorePlayerWeek({ playerId: 'p1', weekStart: '2026-12-14', habits, checkins: wkGap, doubleDowns: [], questId: 'high_roller', weeklyBaseBudget: 40, now });
+  assert.equal(r3.streakBonus, 0);
+});
