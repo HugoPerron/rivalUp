@@ -140,6 +140,23 @@ const selectedDate = () => (ui.dayMode === 'today' ? serverState.todayStr : serv
 const isDateEditable = () => (ui.dayMode === 'today' ? serverState.editability.today.editable : serverState.editability.yesterday.editable);
 const playerPaint = (p) => p.colorGradient || p.color;
 
+// Every habit is worth difficulty x 7 per week; weekly habits split it across sessions,
+// with the target-completing session topping up the remainder.
+const habitWeekTotal = (difficulty) => Number(difficulty || 1) * 7;
+function weeklySessionPts(difficulty, targetCount, sessionNumber) {
+  const total = habitWeekTotal(difficulty);
+  const target = Math.max(1, Number(targetCount || 1));
+  if (sessionNumber < 1 || sessionNumber > target) return 0;
+  const per = Math.floor(total / target);
+  return sessionNumber === target ? total - per * (target - 1) : per;
+}
+function sessionPtsLabel(difficulty, targetCount) {
+  const target = Math.max(1, Number(targetCount || 1));
+  const first = weeklySessionPts(difficulty, target, 1);
+  const last = weeklySessionPts(difficulty, target, target);
+  return first === last ? `${first}` : `${first}–${last}`;
+}
+
 function avatarHtml(p, cls = '') {
   const ini = esc((p.name || '?').trim().charAt(0).toUpperCase());
   return `<span class="avatar-circle ${cls}" style="background:${playerPaint(p)}">${ini}</span>`;
@@ -762,8 +779,17 @@ function renderGrowth() {
 
   const rowHtml = (h) => {
     const { done, slipped, stretchHit, hasDD, wkDone, rivalDone } = habitInfo(h);
-    const reward = h.difficulty * (hasDD ? 2 : 1) + (h.owner_id === 'shared' ? 1 : 0);
+    const isWeekly = h.cadence === 'weekly';
+    const target = Math.max(1, Number(h.target_count || 1));
+    const sessionNo = done ? Math.max(1, wkDone) : wkDone + 1;
+    const basePts = isWeekly ? weeklySessionPts(h.difficulty, target, sessionNo) : h.difficulty;
+    const reward = basePts + (hasDD && basePts > 0 ? h.difficulty : 0) + (h.owner_id === 'shared' && basePts > 0 ? 1 : 0);
     const hasStretch = h.kind === 'numeric' && Number(h.stretch_value || 0) > Number(h.target_value || 0);
+    const metaTxt = isWeekly
+      ? (wkDone >= target && !done
+          ? `✓ Week complete · ${wkDone}/${target} sessions`
+          : `+${reward} pts/session · This week: ${wkDone}/${target} sessions`)
+      : `+${reward} pts`;
     return `
       <div class="habit-row">
         <div class="habit-icon-box" style="background:${hexRgba(h.accent, 0.15)}">${h.emoji || '⭐'}</div>
@@ -772,7 +798,7 @@ function renderGrowth() {
             ${esc(h.title)}${h.owner_id === 'shared' ? '<span class="pill-vs">DUO</span>' : ''}${hasStretch ? `<span class="pill-stretch">🌟 ${Number(h.stretch_value).toLocaleString()}</span>` : ''}
           </div>
           <div style="font-size:11px;font-weight:600;color:#64748B">
-            ${['', 'Easy', 'Med', 'Hard'][h.difficulty]} · +${reward} pts${h.cadence === 'weekly' ? ` · ${wkDone}/${h.target_count} wk` : ''}${rivalDone ? ` · <span style="color:${rv.color}">${esc(rv.name)} ✓</span>` : ''}
+            ${['', 'Easy', 'Med', 'Hard'][h.difficulty]} · ${metaTxt}${rivalDone ? ` · <span style="color:${rv.color}">${esc(rv.name)} ✓</span>` : ''}
           </div>
         </div>
         ${done
@@ -1977,7 +2003,14 @@ function openNumericSheet(habitId) {
         <button id="sh-close" class="icon-pill">✕</button>
       </div>
       <div style="border-radius:20px;background:#F8FAFC;padding:16px;text-align:center">
-        <div style="font-size:11px;font-weight:800;letter-spacing:.12em;color:var(--teal)">BASE GOAL ${Number(h.target_value).toLocaleString()} ${esc(h.unit).toUpperCase()}</div>
+        <div style="font-size:11px;font-weight:800;letter-spacing:.12em;color:var(--teal)">${h.cadence === 'weekly' ? 'GOAL PER SESSION' : 'DAILY GOAL'} ${Number(h.target_value).toLocaleString()} ${esc(h.unit).toUpperCase()}</div>
+        ${h.cadence === 'weekly' ? (() => {
+          const target = Math.max(1, Number(h.target_count || 1));
+          const wkDone = serverState.checkins.filter((c) => c.habit_id === h.id && c.player_id === ui.activePlayer && c.date_str >= serverState.currentWeek && c.status === 'completed' && c.date_str !== ds).length;
+          const sessionNo = wkDone + 1;
+          const pts = weeklySessionPts(h.difficulty, target, sessionNo);
+          return `<div style="font-size:11px;font-weight:700;color:#64748B;margin-top:3px">${sessionNo <= target ? `Session ${sessionNo} of ${target} this week · +${pts} pts if you hit it` : `Week complete (${target}/${target}) · extra sessions pay 0`}</div>`;
+        })() : ''}
         <div style="display:flex;align-items:center;justify-content:center;gap:14px;margin-top:10px">
           <button id="num-minus" class="icon-pill" style="width:46px;height:46px;font-size:22px;font-weight:800">−</button>
           <div class="tabular-nums" style="font-size:36px;font-weight:800;min-width:130px">${val.toLocaleString()}</div>
@@ -2037,9 +2070,7 @@ function openHabitWizard(existingHabit = null) {
   const openWin = serverState.config.transferWindowOpen;
   const isEdit = Boolean(existingHabit);
 
-  const oldWkPts = existingHabit
-    ? Number(existingHabit.difficulty || 1) * (existingHabit.cadence === 'daily' ? 7 : Number(existingHabit.target_count || 3))
-    : 0;
+  const oldWkPts = existingHabit ? habitWeekTotal(existingHabit.difficulty) : 0;
   const oldInMyBudget = existingHabit && (existingHabit.owner_id === me.id || existingHabit.owner_id === 'shared');
   const baseUsed = Math.max(0, (serverState.budgets[me.id] || 0) - (oldInMyBudget ? oldWkPts : 0));
 
@@ -2065,7 +2096,7 @@ function openHabitWizard(existingHabit = null) {
   root.className = 'wiz-overlay';
   document.body.appendChild(root);
 
-  const calcCost = () => w.difficulty * (w.cadence === 'daily' ? 7 : Number(w.targetCount || 3));
+  const calcCost = () => habitWeekTotal(w.difficulty);
 
   const draw = () => {
     const isDuo = w.ownerId === 'shared';
@@ -2075,7 +2106,9 @@ function openHabitWizard(existingHabit = null) {
     const hasStretch = w.kind === 'numeric' && w.stretchOn && Number(w.stretchValue) > Number(w.targetValue);
     const freqLabel = w.cadence === 'daily' ? 'Daily' : `${w.targetCount}×/wk`;
     const diffName = ['', 'Easy', 'Medium', 'Hard'][w.difficulty];
-    const perCheckPts = w.difficulty + (isDuo ? 1 : 0);
+    const perCheckLabel = w.cadence === 'weekly'
+      ? `+${sessionPtsLabel(w.difficulty, w.targetCount)}${isDuo ? ' (+1 Duo)' : ''} pts/session`
+      : `+${w.difficulty + (isDuo ? 1 : 0)} pt${w.difficulty + (isDuo ? 1 : 0) > 1 ? 's' : ''}/day`;
 
     let stepBody = '';
     if (w.step === 1) {
@@ -2126,35 +2159,6 @@ function openHabitWizard(existingHabit = null) {
           </div>
         </div>
 
-        ${w.kind === 'numeric' ? `
-          <div style="border-radius:18px;padding:12px;background:#F8FAFC;border:1px solid #E2E8F0;display:flex;flex-direction:column;gap:12px">
-            <div class="grid-2">
-              <div>
-                <label class="wiz-label" for="wiz-target-val">DAILY GOAL #</label>
-                <input id="wiz-target-val" type="number" min="1" class="input-field" value="${w.targetValue}" />
-              </div>
-              <div>
-                <label class="wiz-label" for="wiz-unit">UNIT</label>
-                <input id="wiz-unit" class="input-field" maxlength="20" placeholder="pages, steps, min" value="${esc(w.unit)}" />
-              </div>
-            </div>
-
-            <div style="border-radius:14px;padding:11px;background:${w.stretchOn ? '#FFFBEB' : '#FFFFFF'};border:1.5px solid ${w.stretchOn ? '#F59E0B' : '#E2E8F0'}">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-                <div>
-                  <div style="font-size:12px;font-weight:800;color:#92400E">🌟 Optional Stretch Goal</div>
-                  <div style="font-size:10px;color:#78350F">Standout-day bonus (+1 pt · +8 💧 · never required)</div>
-                </div>
-                <button type="button" id="wiz-stretch-toggle" class="btn-soft" style="padding:6px 12px;background:${w.stretchOn ? '#F59E0B' : '#E2E8F0'};color:${w.stretchOn ? '#FFFFFF' : '#475569'}">${w.stretchOn ? 'ON' : 'OFF'}</button>
-              </div>
-              ${w.stretchOn ? `
-                <div style="margin-top:10px">
-                  <label class="wiz-label" for="wiz-stretch-val" style="color:#92400E">STRETCH TARGET # (HIGHER THAN ${w.targetValue})</label>
-                  <input id="wiz-stretch-val" type="number" min="${Number(w.targetValue) + 1}" class="input-field" value="${w.stretchValue}" />
-                </div>` : ''}
-            </div>
-          </div>` : ''}
-
         <div>
           <label class="wiz-label">SCHEDULE</label>
           <div class="wiz-seg-2">
@@ -2163,12 +2167,45 @@ function openHabitWizard(existingHabit = null) {
           </div>
           ${w.cadence === 'weekly' ? `
             <div style="margin-top:10px">
-              <div style="font-size:11px;font-weight:700;color:#64748B">How many days per week?</div>
+              <div style="font-size:11px;font-weight:700;color:#64748B">How many sessions per week?</div>
               <div class="wiz-num-pills">
                 ${[1, 2, 3, 4, 5, 6].map((n) => `<button type="button" data-wiz-count="${n}" class="wiz-num-pill ${w.targetCount === n ? 'active' : ''}">${n}×</button>`).join('')}
               </div>
+              <div style="margin-top:8px;padding:8px 10px;border-radius:12px;background:#F0FDFA;font-size:11px;font-weight:700;color:#0F766E">
+                Worth the same as a daily habit: ${habitWeekTotal(w.difficulty)} pts/wk split over ${w.targetCount} session${w.targetCount > 1 ? 's' : ''} (+${sessionPtsLabel(w.difficulty, w.targetCount)} each). Hit it 2+ weeks in a row for a +3 weekly streak bonus.
+              </div>
             </div>` : ''}
-        </div>`;
+        </div>
+
+        ${w.kind === 'numeric' ? `
+          <div style="border-radius:18px;padding:12px;background:#F8FAFC;border:1px solid #E2E8F0;display:flex;flex-direction:column;gap:12px">
+            <div class="grid-2">
+              <div>
+                <label class="wiz-label" for="wiz-target-val">${w.cadence === 'weekly' ? 'GOAL PER SESSION #' : 'DAILY GOAL #'}</label>
+                <input id="wiz-target-val" type="number" min="1" class="input-field" value="${w.targetValue}" />
+              </div>
+              <div>
+                <label class="wiz-label" for="wiz-unit">UNIT</label>
+                <input id="wiz-unit" class="input-field" maxlength="20" placeholder="pages, km, min" value="${esc(w.unit)}" />
+              </div>
+            </div>
+            <div style="font-size:10px;color:#64748B;margin-top:-6px">${w.cadence === 'weekly' ? `e.g. "Run 5 km, ${w.targetCount}×/wk": a session counts when you hit this goal that day.` : 'Hit this amount each day to complete the habit.'}</div>
+
+            <div style="border-radius:14px;padding:11px;background:${w.stretchOn ? '#FFFBEB' : '#FFFFFF'};border:1.5px solid ${w.stretchOn ? '#F59E0B' : '#E2E8F0'}">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <div>
+                  <div style="font-size:12px;font-weight:800;color:#92400E">🌟 Optional Stretch Goal</div>
+                  <div style="font-size:10px;color:#78350F">Standout-${w.cadence === 'weekly' ? 'session' : 'day'} bonus (+1 pt · +8 💧 · never required)</div>
+                </div>
+                <button type="button" id="wiz-stretch-toggle" class="btn-soft" style="padding:6px 12px;background:${w.stretchOn ? '#F59E0B' : '#E2E8F0'};color:${w.stretchOn ? '#FFFFFF' : '#475569'}">${w.stretchOn ? 'ON' : 'OFF'}</button>
+              </div>
+              ${w.stretchOn ? `
+                <div style="margin-top:10px">
+                  <label class="wiz-label" for="wiz-stretch-val" style="color:#92400E">STRETCH TARGET ${w.cadence === 'weekly' ? 'PER SESSION ' : ''}# (HIGHER THAN ${w.targetValue})</label>
+                  <input id="wiz-stretch-val" type="number" min="${Number(w.targetValue) + 1}" class="input-field" value="${w.stretchValue}" />
+                </div>` : ''}
+            </div>
+          </div>` : ''}`;
     } else {
       stepBody = `
         <div>
@@ -2180,7 +2217,7 @@ function openHabitWizard(existingHabit = null) {
                 ${esc(w.title.trim() || 'Your Habit')}${isDuo ? '<span class="pill-vs">DUO</span>' : ''}${hasStretch ? `<span class="pill-stretch">🌟 ${Number(w.stretchValue).toLocaleString()}</span>` : ''}
               </div>
               <div style="font-size:11px;font-weight:600;color:#64748B;margin-top:2px">
-                ${diffName} · +${perCheckPts} pt${perCheckPts > 1 ? 's' : ''} · ${freqLabel}${w.kind === 'numeric' ? ` · ${Number(w.targetValue).toLocaleString()} ${esc(w.unit)}` : ''}
+                ${diffName} · ${perCheckLabel} · ${freqLabel}${w.kind === 'numeric' ? ` · ${Number(w.targetValue).toLocaleString()} ${esc(w.unit)}${w.cadence === 'weekly' ? '/session' : ''}` : ''}
               </div>
             </div>
             <div style="font-size:12px;font-weight:800;color:#0F8B8D;flex-shrink:0">+${newPts}/wk</div>
@@ -2206,12 +2243,13 @@ function openHabitWizard(existingHabit = null) {
               [2, '🔥', 'Medium', '2 pts'],
               [3, '💪', 'Hard', '3 pts'],
             ].map(([d, ic, lbl, pt]) => {
-              const wkCost = d * (w.cadence === 'daily' ? 7 : Number(w.targetCount || 3));
+              const wkCost = habitWeekTotal(d);
+              const sub = w.cadence === 'weekly' ? `+${sessionPtsLabel(d, w.targetCount)}/session · ${wkCost}/wk` : `${pt}/day · ${wkCost}/wk`;
               return `
                 <button type="button" data-wiz-diff="${d}" class="wiz-pick-card ${w.difficulty === d ? 'active' : ''}">
                   <div style="font-size:20px">${ic}</div>
-                  <div style="font-size:12px;font-weight:800;margin-top:3px">${lbl} (${pt})</div>
-                  <div style="font-size:10px;font-weight:700;color:#0F8B8D;margin-top:2px">+${wkCost} pts/wk</div>
+                  <div style="font-size:12px;font-weight:800;margin-top:3px">${lbl}</div>
+                  <div style="font-size:10px;font-weight:700;color:#0F8B8D;margin-top:2px">${sub}</div>
                 </button>`;
             }).join('')}
           </div>
@@ -2468,14 +2506,17 @@ function openLineupSheet() {
     <div style="display:flex;flex-direction:column;gap:6px">
       ${serverState.habits.filter((h) => h.approval_status === 'approved').map((h) => {
         const ownerLabel = h.owner_id === 'shared' ? '🌉 Duo Pact' : getPlayer(h.owner_id)?.name;
-        const wkPts = h.difficulty * (h.cadence === 'daily' ? 7 : h.target_count);
+        const wkPts = habitWeekTotal(h.difficulty);
         const stretchTxt = h.kind === 'numeric' && Number(h.stretch_value || 0) > Number(h.target_value || 0) ? ` · 🌟 Stretch ${Number(h.stretch_value).toLocaleString()}` : '';
         const canManage = h.owner_id === me.id || h.owner_id === 'shared';
+        const cadenceTxt = h.cadence === 'daily'
+          ? `Daily (${h.difficulty}/day)`
+          : `${h.target_count}×/wk (+${sessionPtsLabel(h.difficulty, h.target_count)}/session)`;
         return `
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:14px;background:#F8FAFC">
             <div style="min-width:0">
               <div style="font-size:12px;font-weight:800">${h.emoji} ${esc(h.title)}</div>
-              <div style="font-size:10px;color:#64748B">${esc(ownerLabel)} · ${['', 'Easy 1pt', 'Med 2pt', 'Hard 3pt'][h.difficulty]} · ${h.cadence === 'daily' ? 'Daily' : `${h.target_count}x/wk`} = <b>${wkPts} pts/wk</b>${stretchTxt}</div>
+              <div style="font-size:10px;color:#64748B">${esc(ownerLabel)} · ${['', 'Easy', 'Med', 'Hard'][h.difficulty]} · ${cadenceTxt} = <b>${wkPts} pts/wk</b>${stretchTxt}</div>
             </div>
             ${canManage ? `
               <div style="display:flex;gap:5px;flex-shrink:0">
