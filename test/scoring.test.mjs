@@ -34,21 +34,21 @@ test('Morning grace period allows yesterday before 12:00 PM and locks at noon', 
   assert.equal(getDateEditability('2026-12-09', atNoon).editable, true);
 });
 
-test('Scoring engine handles partial progress, Double Down win + locked miss (-1), streak, shared, and quest', () => {
+test('Scoring engine handles partial progress, weekly Double Down locked miss (-4 Med), streak, shared, and quest', () => {
   const now = new Date(2026, 11, 10, 14, 0, 0); // Thu Dec 10 2pm (Tue/Wed locked!)
   const checkins = [
     // Mon-Wed 10k steps (Day 3 streak -> +1 on Wed!)
     { id: 'c1', habit_id: 'h_steps', player_id: 'p1', date_str: '2026-12-07', status: 'completed', numeric_value: 10200 },
     { id: 'c2', habit_id: 'h_steps', player_id: 'p1', date_str: '2026-12-08', status: 'completed', numeric_value: 10500 },
     { id: 'c3', habit_id: 'h_steps', player_id: 'p1', date_str: '2026-12-09', status: 'completed', numeric_value: 11000 },
-    // Partial progress on Thu should award 0 pts
+    // Partial progress on Thu (>= 50%) awards half pts (+1)
     { id: 'c4', habit_id: 'h_steps', player_id: 'p1', date_str: '2026-12-10', status: 'progress', numeric_value: 6000 },
-    // Gym on Tue (Hard 3 + Shared 1 + Double Down 3 = 7)
+    // Gym on Tue (Hard 3x/wk session 1 = 3.5 + Shared 1)
     { id: 'c5', habit_id: 'h_gym', player_id: 'p1', date_str: '2026-12-08', status: 'completed', numeric_value: 1 },
   ];
   const doubleDowns = [
-    { id: 'd1', habit_id: 'h_gym', player_id: 'p1', week_start: '2026-12-07', date_str: '2026-12-08' }, // won (+3)
-    { id: 'd2', habit_id: 'h_study', player_id: 'p1', week_start: '2026-12-07', date_str: '2026-12-08' }, // missed & locked (-1)
+    // Bet on h_study (Easy daily) for week 2026-12-07 -> missed Mon which is locked => -2 penalty
+    { id: 'd1', habit_id: 'h_study', player_id: 'p1', week_start: '2026-12-07', date_str: '2026-12-07' },
   ];
   const res = scorePlayerWeek({
     playerId: 'p1',
@@ -65,9 +65,10 @@ test('Scoring engine handles partial progress, Double Down win + locked miss (-1
   assert.equal(res.basePoints, 2 * 3 + 1 + 3.5); // 10.5
   assert.equal(res.sharedBonus, 4); // 3 steps + 1 gym (partial earns no shared bonus)
   assert.equal(res.streakBonus, 1); // Wed steps Day 3
-  assert.equal(res.doubleDownDelta, 3 - 1); // +2 (Double Down stays tied to difficulty)
-  assert.equal(res.questBonus, 4); // High Roller won
-  assert.equal(res.totalPoints, 10.5 + 4 + 1 + 2 + 4);
+  assert.equal(res.doubleDownDelta, -2); // Easy Double Down missed on locked Mon (-2)
+  assert.equal(res.doubleDown.status, 'lost');
+  assert.equal(res.questBonus, 0); // High Roller not won
+  assert.equal(res.totalPoints, 10.5 + 4 + 1 - 2);
   assert.equal(res.perDay['2026-12-10'].totalPoints, 1); // partial progress >= 50% = half pts
 });
 
@@ -324,4 +325,153 @@ test('Weekly habit: full week = difficulty x 7, no streak bonus in week 1, +3 fr
   const wkGap = [mk('d', '2026-12-14'), mk('e', '2026-12-15'), mk('f', '2026-12-16')];
   const r3 = scorePlayerWeek({ playerId: 'p1', weekStart: '2026-12-14', habits, checkins: wkGap, doubleDowns: [], questId: 'high_roller', weeklyBaseBudget: 40, now });
   assert.equal(r3.streakBonus, 0);
-}); 
+});
+
+test('Weekly single-habit Double Down: 7/7 win (+4/+8/+12), partial credit fails, locked miss (-2/-4/-6) keeps other days, Pause Pact excuses days', async () => {
+  const { getDoubleDownLockInfo, isDoubleDownRevealed } = await import('../src/scoring.mjs');
+  const habits = [
+    { id: 'd_easy', owner_id: 'p1', title: 'Stretch', kind: 'check', cadence: 'daily', target_count: 7, target_value: 1, difficulty: 1, active: 1, approval_status: 'approved' },
+    { id: 'd_med', owner_id: 'p1', title: '10k Steps', kind: 'numeric', cadence: 'daily', target_count: 7, target_value: 10000, difficulty: 2, active: 1, approval_status: 'approved' },
+    { id: 'd_hard', owner_id: 'p1', title: 'Deep Work', kind: 'check', cadence: 'daily', target_count: 7, target_value: 1, difficulty: 3, active: 1, approval_status: 'approved' },
+  ];
+  const dates = ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13'];
+  const sunEve = new Date(2026, 11, 13, 20, 0, 0);
+
+  // Full 7/7 win on Easy (+4), Med (+8), Hard (+12) + High Roller (+4)
+  for (const [hid, expectedWin] of [['d_easy', 4], ['d_med', 8], ['d_hard', 12]]) {
+    const checkins = dates.map((d, i) => ({
+      id: `c_${hid}_${i}`,
+      habit_id: hid,
+      player_id: 'p1',
+      date_str: d,
+      status: 'completed',
+      numeric_value: hid === 'd_med' ? 10000 : 1,
+    }));
+    const dd = [{ id: 'dd1', habit_id: hid, player_id: 'p1', week_start: '2026-12-07', date_str: '2026-12-07' }];
+    const r = scorePlayerWeek({ playerId: 'p1', weekStart: '2026-12-07', habits, checkins, doubleDowns: dd, questId: 'high_roller', now: sunEve });
+    assert.equal(r.doubleDown.status, 'won');
+    assert.equal(r.doubleDownDelta, expectedWin);
+    assert.equal(r.doubleDownsWon, 1);
+    assert.equal(r.questBonus, 4);
+  }
+
+  // Partial credit (1/2) on Wednesday does NOT count as full completion -> Med Double Down loses (-4), while keeping all other days' points
+  const partialMidWeek = dates.map((d, i) => ({
+    id: `cp_${i}`,
+    habit_id: 'd_med',
+    player_id: 'p1',
+    date_str: d,
+    status: d === '2026-12-09' ? 'progress' : 'completed',
+    numeric_value: d === '2026-12-09' ? 6000 : 10000,
+  }));
+  const rLoss = scorePlayerWeek({
+    playerId: 'p1',
+    weekStart: '2026-12-07',
+    habits,
+    checkins: partialMidWeek,
+    doubleDowns: [{ id: 'dd2', habit_id: 'd_med', player_id: 'p1', week_start: '2026-12-07', date_str: '2026-12-07' }],
+    questId: 'high_roller',
+    now: sunEve,
+  });
+  assert.equal(rLoss.doubleDown.status, 'lost');
+  assert.equal(rLoss.doubleDownDelta, -4);
+  assert.equal(rLoss.basePoints, 6 * 2 + 1); // 6 full days + 1 half day preserved!
+
+  // Mutual Pause Pact excuses Wednesday -> 6/6 non-paused days completed = WIN (+12 on Hard)
+  const sixCompleted = dates.filter((d) => d !== '2026-12-09').map((d, i) => ({
+    id: `ch_${i}`,
+    habit_id: 'd_hard',
+    player_id: 'p1',
+    date_str: d,
+    status: 'completed',
+    numeric_value: 1,
+  }));
+  const rPausedWin = scorePlayerWeek({
+    playerId: 'p1',
+    weekStart: '2026-12-07',
+    habits,
+    checkins: sixCompleted,
+    doubleDowns: [{ id: 'dd3', habit_id: 'd_hard', player_id: 'p1', week_start: '2026-12-07', date_str: '2026-12-07' }],
+    questId: 'high_roller',
+    pausedDates: new Set(['2026-12-09']),
+    now: sunEve,
+  });
+  assert.equal(rPausedWin.doubleDown.status, 'won');
+  assert.equal(rPausedWin.doubleDown.daysRequired, 6);
+  assert.equal(rPausedWin.doubleDownDelta, 12);
+
+  // All 7 days paused -> void (0 delta)
+  const rVoid = scorePlayerWeek({
+    playerId: 'p1',
+    weekStart: '2026-12-07',
+    habits,
+    checkins: [],
+    doubleDowns: [{ id: 'dd4', habit_id: 'd_hard', player_id: 'p1', week_start: '2026-12-07', date_str: '2026-12-07' }],
+    questId: 'high_roller',
+    pausedDates: new Set(dates),
+    now: sunEve,
+  });
+  assert.equal(rVoid.doubleDown.status, 'void');
+  assert.equal(rVoid.doubleDownDelta, 0);
+
+  // Lock window & blind reveal at Monday 12:00 PM
+  const sunNight = new Date(2026, 11, 6, 23, 30, 0);
+  const monMorning = new Date(2026, 11, 7, 11, 59, 0);
+  const monNoon = new Date(2026, 11, 7, 12, 0, 0);
+  assert.equal(getDoubleDownLockInfo('2026-12-07', sunNight).open, true);
+  assert.equal(isDoubleDownRevealed('2026-12-07', sunNight), false);
+  assert.equal(getDoubleDownLockInfo('2026-12-07', monMorning).open, true);
+  assert.equal(isDoubleDownRevealed('2026-12-07', monMorning), false);
+  assert.equal(getDoubleDownLockInfo('2026-12-07', monNoon).open, false);
+  assert.equal(isDoubleDownRevealed('2026-12-07', monNoon), true);
+  assert.equal(getDoubleDownLockInfo('2026-12-14', monNoon).open, true);
+  assert.equal(isDoubleDownRevealed('2026-12-14', monNoon), false);
+
+  // Prestige unlocks tuned to 3 Double Down wins
+  const mkWinHistory = (n) => Array.from({ length: n }, (_, i) => ({
+    weekStart: `2026-10-${String(5 + i * 7).padStart(2, '0')}`,
+    p1: { totalPoints: 30, doubleDownsWon: 1, sharedHabitsCompleted: 0, perDay: {} },
+    p2: { totalPoints: 20, doubleDownsWon: 0, sharedHabitsCompleted: 0, perDay: {} },
+    match: { winnerId: 'p1', margin: 10 },
+  }));
+  const p2Wins = evaluatePlayerPrestige({ playerId: 'p1', weeklyHistory: mkWinHistory(2), currentWeekStart: '2026-12-07', habits, checkins: [], feedEvents: [], duoBestStreak: 0 });
+  const p3Wins = evaluatePlayerPrestige({ playerId: 'p1', weeklyHistory: mkWinHistory(3), currentWeekStart: '2026-12-07', habits, checkins: [], feedEvents: [], duoBestStreak: 0 });
+  assert.equal(p2Wins.colors.find((c) => c.id === 'p_obsidian').unlocked, false);
+  assert.equal(p2Wins.titles.find((t) => t.id === 't_degenerate').unlocked, false);
+  assert.equal(p3Wins.colors.find((c) => c.id === 'p_obsidian').unlocked, true);
+  assert.equal(p3Wins.titles.find((t) => t.id === 't_degenerate').unlocked, true);
+});
+
+test('Cumulative weekly countable habit (e.g. Polish 30 min/wk) accumulates across days with 50% halfway credit, stretch, and weekly streak', () => {
+  const habits = [
+    { id: 'h_polish', owner_id: 'p1', title: 'Polish Self-Learning', kind: 'numeric', cadence: 'weekly', target_count: 1, target_value: 30, stretch_value: 60, unit: 'min', difficulty: 2, active: 1, approval_status: 'approved' },
+  ];
+  const now = new Date(2026, 11, 20, 20, 0, 0);
+  // Week 1: 10 min Mon (0 pts) + 10 min Wed (20/30 >= 50% -> +7 pts) + 10 min Sat (30/30 = 100% -> +7 pts = 14 total)
+  const wk1Checkins = [
+    { id: 'p1', habit_id: 'h_polish', player_id: 'p1', date_str: '2026-12-07', status: 'progress', numeric_value: 10 },
+    { id: 'p2', habit_id: 'h_polish', player_id: 'p1', date_str: '2026-12-09', status: 'progress', numeric_value: 10 },
+    { id: 'p3', habit_id: 'h_polish', player_id: 'p1', date_str: '2026-12-12', status: 'completed', numeric_value: 10 },
+  ];
+  const r1 = scorePlayerWeek({ playerId: 'p1', weekStart: '2026-12-07', habits, checkins: wk1Checkins, doubleDowns: [], questId: 'high_roller', now });
+  assert.equal(r1.perDay['2026-12-07'].basePoints, 0);
+  assert.equal(r1.perDay['2026-12-09'].basePoints, 7);
+  assert.equal(r1.perDay['2026-12-12'].basePoints, 7);
+  assert.equal(r1.basePoints, 14);
+  assert.equal(r1.streakBonus, 0);
+
+  // Journey progress reflects cumulative weekly progress smoothly
+  const journeyHalf = computeWeeklyJourneyProgress({ playerId: 'p1', weekStart: '2026-12-07', habits, checkins: wk1Checkins.slice(0, 1) });
+  assert.equal(journeyHalf.nodeProgress, 0.25); // 10/30 * 0.75 = 0.25
+
+  // Week 2: 35 min Mon + 30 min Thu = 65 min -> hits full (+14), consecutive weekly streak (+3), and stretch 60 (+1)!
+  const wk2Checkins = [
+    ...wk1Checkins,
+    { id: 'p4', habit_id: 'h_polish', player_id: 'p1', date_str: '2026-12-14', status: 'completed', numeric_value: 35 },
+    { id: 'p5', habit_id: 'h_polish', player_id: 'p1', date_str: '2026-12-17', status: 'completed', numeric_value: 30 },
+  ];
+  const r2 = scorePlayerWeek({ playerId: 'p1', weekStart: '2026-12-14', habits, checkins: wk2Checkins, doubleDowns: [], questId: 'high_roller', now });
+  assert.equal(r2.basePoints, 14);
+  assert.equal(r2.streakBonus, 3);
+  assert.equal(r2.stretchBonus, 1);
+});
