@@ -20,6 +20,12 @@ import {
   getDateEditability,
   calculatePlayerWeeklyBudget,
   habitAppliesToPlayer,
+  isCumulativeWeeklyHabit,
+  getWeeklyNumericTotal,
+  weeklyTargetHitInWeek,
+  getDoubleDownStakes,
+  isDoubleDownRevealed,
+  getDoubleDownLockInfo,
   pickQuestForWeek,
   scorePlayerWeek,
   resolveWeekMatch,
@@ -281,7 +287,35 @@ function ensurePlayersExist() {
   }
 }
 
-function buildState(now = new Date()) {
+function maskDoubleDownForViewer(dd, viewerId, now) {
+  if (!dd) return null;
+  const revealed = isDoubleDownRevealed(dd.week_start, now);
+  if (!viewerId || dd.player_id === viewerId || revealed) {
+    return { ...dd, hidden: false, revealed };
+  }
+  return {
+    id: dd.id,
+    player_id: dd.player_id,
+    week_start: dd.week_start,
+    date_str: dd.date_str,
+    created_at: dd.created_at,
+    habit_id: null,
+    habitTitle: null,
+    habitEmoji: null,
+    difficulty: null,
+    winBonus: null,
+    lossPenalty: null,
+    status: 'pending',
+    delta: 0,
+    daysCompleted: 0,
+    daysRequired: 7,
+    days: [],
+    hidden: true,
+    revealed: false,
+  };
+}
+
+function buildState(now = new Date(), viewerId = null) {
   ensureCurrentWeekRow(now);
   ensurePlayersExist();
   const cfg = getMatchConfig();
@@ -289,17 +323,47 @@ function buildState(now = new Date()) {
   const rawPlayers = db.prepare(`SELECT * FROM players WHERE id IN ('p1', 'p2') ORDER BY id ASC`).all();
   const habits = db.prepare('SELECT * FROM habits WHERE active = 1 ORDER BY owner_id DESC, difficulty DESC, created_at ASC').all();
   const checkins = db.prepare('SELECT * FROM checkins ORDER BY date_str ASC, logged_at ASC').all();
-  const doubleDowns = db.prepare('SELECT * FROM double_downs ORDER BY date_str ASC').all();
+  const doubleDowns = db.prepare('SELECT * FROM double_downs ORDER BY week_start ASC, created_at ASC').all();
   const weeks = db.prepare('SELECT * FROM weeks ORDER BY week_start ASC').all();
   const milestones = db.prepare('SELECT * FROM milestones ORDER BY target_weeks ASC').all();
-  const feed = db.prepare('SELECT * FROM feed_events ORDER BY created_at DESC LIMIT 80').all();
 
   const todayStr = formatDateLocal(now);
   const yesterdayStr = addDays(todayStr, -1);
   const currentWeek = getWeekStart(todayStr);
+  const nextWeek = addDays(currentWeek, 7);
   const weekDates = getWeekDates(currentWeek);
   const weeksMap = new Map(weeks.map((w) => [w.week_start, w]));
   const currentWeekMeta = weeksMap.get(currentWeek) || weeks[weeks.length - 1];
+
+  // Auto-announce revealed weekly Double Down bets once Monday 12:00 PM lock passes
+  if (isDoubleDownRevealed(currentWeek, now)) {
+    const currentDDs = doubleDowns.filter((d) => d.week_start === currentWeek);
+    if (currentDDs.length > 0) {
+      const revealEventId = `f_dd_reveal_${currentWeek}`;
+      const existingReveal = db.prepare('SELECT id FROM feed_events WHERE id = ?').get(revealEventId);
+      if (!existingReveal) {
+        const pNameById = new Map(rawPlayers.map((p) => [p.id, p.name]));
+        const hById = new Map(habits.map((h) => [h.id, h]));
+        const parts = currentDDs
+          .map((d) => {
+            const h = hById.get(d.habit_id);
+            if (!h) return null;
+            const st = getDoubleDownStakes(h.difficulty);
+            return `${pNameById.get(d.player_id) || d.player_id}: ${h.emoji || '⚡'} ${h.title} (+${st.winBonus} / ${st.lossPenalty})`;
+          })
+          .filter(Boolean);
+        if (parts.length > 0) {
+          db.prepare(`
+            INSERT OR IGNORE INTO feed_events (id, type, actor_id, target_id, habit_id, checkin_id, text, photo_url, resolved, created_at)
+            VALUES (?, 'system', ?, '', '', '', ?, '', 0, ?)
+          `).run(revealEventId, currentDDs[0].player_id, `⚡ Double Down Reveal! ${parts.join(' · ')}`, now.toISOString());
+        }
+      }
+    }
+  }
+
+  const feed = db.prepare('SELECT * FROM feed_events ORDER BY created_at DESC LIMIT 80').all();
+
   const weeklyAutoSeason = getAutoSeasonForWeek(currentWeek);
   const manualSeason = cfg.season_theme && cfg.season_theme !== 'auto' ? SEASON_BY_ID[cfg.season_theme] : null;
   const autoSeason = manualSeason
@@ -313,6 +377,14 @@ function buildState(now = new Date()) {
   const seasonMode = manualSeason ? 'manual' : 'auto';
   const daysUntilNextSeason = getDaysUntilNextSeason(todayStr);
 
+  // Strict Duo World & Bridge State (parsed first so pausedDates apply to Double Down scoring too!)
+  const pausedDates = new Set(safeJsonParse(dw.paused_dates_json, []));
+  const completedMonuments = safeJsonParse(dw.completed_monuments_json, []);
+  const monumentProgress = safeJsonParse(dw.monument_progress_json, {});
+  const sharedOwnedDecor = safeJsonParse(dw.shared_owned_decor_json, ['sd_campfire']);
+  const sharedPlacedDecor = safeJsonParse(dw.shared_placed_decor_json, []);
+  const activeBlessing = getActiveBlessing(dw, now);
+
   const weeklyHistory = weeks.map((w) => {
     const p1 = scorePlayerWeek({
       playerId: 'p1',
@@ -322,6 +394,7 @@ function buildState(now = new Date()) {
       doubleDowns,
       questId: w.quest_id,
       weeklyBaseBudget: cfg.weekly_base_budget,
+      pausedDates,
       now,
     });
     const p2 = scorePlayerWeek({
@@ -332,6 +405,7 @@ function buildState(now = new Date()) {
       doubleDowns,
       questId: w.quest_id,
       weeklyBaseBudget: cfg.weekly_base_budget,
+      pausedDates,
       now,
     });
     const match = resolveWeekMatch(p1, p2);
@@ -348,14 +422,6 @@ function buildState(now = new Date()) {
       match,
     };
   });
-
-  // Strict Duo World & Bridge State (only duo habits count!)
-  const pausedDates = new Set(safeJsonParse(dw.paused_dates_json, []));
-  const completedMonuments = safeJsonParse(dw.completed_monuments_json, []);
-  const monumentProgress = safeJsonParse(dw.monument_progress_json, {});
-  const sharedOwnedDecor = safeJsonParse(dw.shared_owned_decor_json, ['sd_campfire']);
-  const sharedPlacedDecor = safeJsonParse(dw.shared_placed_decor_json, []);
-  const activeBlessing = getActiveBlessing(dw, now);
 
   const startDate = weeks[0]?.week_start || cfg.season_start_week || currentWeek;
   const duoSim = computeDuoWorldState({
@@ -545,6 +611,7 @@ function buildState(now = new Date()) {
       dewdrops: rp.dewdrops || 0,
       chestKeys: rp.chest_keys || 0,
       lastChestKeyDate: rp.last_chest_key_date || '',
+      lastWeeklyChestWeek: rp.last_weekly_chest_week || '',
       placedDecor: placedDecor.filter((id) => prestige.decor.some((d) => d.id === id && d.unlocked)),
       personalSeasonDecor: safeJsonParse(rp.personal_season_decor_json, []),
       ownedVariants,
@@ -578,6 +645,7 @@ function buildState(now = new Date()) {
     doubleDowns,
     weeksMap,
     weeklyBaseBudget: cfg.weekly_base_budget,
+    pausedDates,
     now,
   });
 
@@ -607,6 +675,27 @@ function buildState(now = new Date()) {
       stageCompleted,
     };
   });
+
+  // Apply blind-reveal masking for rival's unrevealed Double Down bets
+  const maskScoreDD = (sc) => {
+    if (!sc || !sc.doubleDown) return sc;
+    const masked = maskDoubleDownForViewer(sc.doubleDown, viewerId, now);
+    return {
+      ...sc,
+      doubleDown: masked,
+      doubleDownStatuses: masked ? [masked] : [],
+    };
+  };
+  const maskedDoubleDowns = doubleDowns.map((dd) => maskDoubleDownForViewer(dd, viewerId, now));
+  const maskedWeeklyHistory = weeklyHistory.map((w) => ({
+    ...w,
+    p1: maskScoreDD(w.p1),
+    p2: maskScoreDD(w.p2),
+  }));
+  const maskedScores = {
+    p1: maskScoreDD(scores.p1),
+    p2: maskScoreDD(scores.p2),
+  };
 
   return {
     config: {
@@ -644,17 +733,26 @@ function buildState(now = new Date()) {
     todayStr,
     yesterdayStr,
     currentWeek,
+    nextWeek,
     weekDates,
     editability: {
       today: getDateEditability(todayStr, now),
       yesterday: getDateEditability(yesterdayStr, now),
     },
+    doubleDownInfo: {
+      currentWeek,
+      nextWeek,
+      currentWeekLock: getDoubleDownLockInfo(currentWeek, now),
+      nextWeekLock: getDoubleDownLockInfo(nextWeek, now),
+      currentWeekRevealed: isDoubleDownRevealed(currentWeek, now),
+      nextWeekRevealed: isDoubleDownRevealed(nextWeek, now),
+    },
     players,
     habits,
     checkins,
-    doubleDowns,
+    doubleDowns: maskedDoubleDowns,
     budgets,
-    scores,
+    scores: maskedScores,
     currentWeekMeta: {
       week_start: currentWeekMeta?.week_start || currentWeek,
       season_num: currentWeekMeta?.season_num || cfg.season_num || 1,
@@ -663,7 +761,7 @@ function buildState(now = new Date()) {
       wager_paid: Boolean(currentWeekMeta?.wager_paid),
       quest_id: currentWeekMeta?.quest_id || pickQuestForWeek(currentWeek).id,
     },
-    weeklyHistory,
+    weeklyHistory: maskedWeeklyHistory,
     duoFlame: {
       currentStreak: duoSim.streakDays,
       bestStreak: duoSim.bestStreakDays,
@@ -764,10 +862,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/state') {
-      return sendJson(res, 200, buildState());
+      const viewer = urlObj.searchParams.get('viewer');
+      const viewerId = ['p1', 'p2'].includes(viewer) ? viewer : null;
+      return sendJson(res, 200, buildState(new Date(), viewerId));
     }
 
-    // ---------- Check-in (with Countable Stretch Goals & Blessings) ----------
+    // ---------- Check-in (with Countable Stretch Goals, Cumulative Weekly & Daily/Weekly Chests) ----------
     if (req.method === 'POST' && pathname === '/api/checkin') {
       const body = await readJsonBody(req);
       const { habitId, playerId, dateStr, status = 'completed', numericValue = 1, note = '', photoDataUrl = '' } = body;
@@ -783,41 +883,75 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 404, { error: 'Habit not found for player' });
       }
 
-      const beforeState = buildState();
-      const beforePts = beforeState.scores[playerId].totalPoints;
       const now = new Date();
       const nowIso = now.toISOString();
+      const beforeState = buildState(now, playerId);
+      const beforePts = beforeState.scores[playerId].totalPoints;
       const photoUrl = savePhotoDataUrl(photoDataUrl);
       const existing = db.prepare('SELECT * FROM checkins WHERE habit_id = ? AND player_id = ? AND date_str = ?').get(habitId, playerId, dateStr);
-      const wasStretchBefore = existing ? isCheckinStretchHit(habit, existing) : false;
+      const isCumWeekly = isCumulativeWeeklyHabit(habit);
+      const checkinWeek = getWeekStart(dateStr);
+
+      let wasStretchBefore = existing ? isCheckinStretchHit(habit, existing) : false;
+      let prevCumTotal = 0;
+      if (isCumWeekly) {
+        const allPrevCheckins = db.prepare('SELECT * FROM checkins WHERE habit_id = ? AND player_id = ?').all(habitId, playerId);
+        prevCumTotal = getWeeklyNumericTotal(habitId, playerId, checkinWeek, allPrevCheckins);
+        const stretchVal = Number(habit.stretch_value || 0);
+        wasStretchBefore = stretchVal > Number(habit.target_value || 0) && prevCumTotal >= stretchVal;
+      }
+
+      let effectiveStatus = status;
+      const cleanNumeric = Math.max(0, Number(numericValue || 0));
+      if (isCumWeekly && status !== 'uncheck') {
+        if (cleanNumeric <= 0) {
+          effectiveStatus = 'uncheck';
+        } else {
+          const prevDayVal = existing && (existing.status === 'progress' || existing.status === 'completed')
+            ? Math.max(0, Number(existing.numeric_value || 0))
+            : 0;
+          const projectedTotal = prevCumTotal - prevDayVal + cleanNumeric;
+          effectiveStatus = projectedTotal >= Number(habit.target_value || 1) ? 'completed' : 'progress';
+        }
+      }
 
       let checkinId = existing?.id || uid('chk');
-      if (status === 'uncheck') {
+      if (effectiveStatus === 'uncheck') {
         if (existing) db.prepare('DELETE FROM checkins WHERE id = ?').run(existing.id);
       } else if (existing) {
         db.prepare(`
           UPDATE checkins
           SET status = ?, numeric_value = ?, note = ?, photo_url = CASE WHEN ? != '' THEN ? ELSE photo_url END, logged_at = ?
           WHERE id = ?
-        `).run(status, Number(numericValue), note || existing.note, photoUrl, photoUrl, nowIso, existing.id);
+        `).run(effectiveStatus, cleanNumeric, note || existing.note, photoUrl, photoUrl, nowIso, existing.id);
       } else {
         db.prepare(`
           INSERT INTO checkins (id, habit_id, player_id, date_str, status, numeric_value, note, photo_url, logged_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(checkinId, habitId, playerId, dateStr, status, Number(numericValue), note || '', photoUrl, nowIso);
+        `).run(checkinId, habitId, playerId, dateStr, effectiveStatus, cleanNumeric, note || '', photoUrl, nowIso);
       }
 
-      const nowCheckin = status === 'uncheck' ? null : { status, numeric_value: Number(numericValue) };
-      const isStretchNow = isCheckinStretchHit(habit, nowCheckin);
+      let isStretchNow = false;
+      if (isCumWeekly) {
+        const allNowCheckins = db.prepare('SELECT * FROM checkins WHERE habit_id = ? AND player_id = ?').all(habitId, playerId);
+        const newCumTotal = getWeeklyNumericTotal(habitId, playerId, checkinWeek, allNowCheckins);
+        const stretchVal = Number(habit.stretch_value || 0);
+        isStretchNow = stretchVal > Number(habit.target_value || 0) && newCumTotal >= stretchVal;
+      } else {
+        const nowCheckin = effectiveStatus === 'uncheck' ? null : { status: effectiveStatus, numeric_value: cleanNumeric };
+        isStretchNow = isCheckinStretchHit(habit, nowCheckin);
+      }
       const stretchNewlyHit = !wasStretchBefore && isStretchNow;
 
-      let afterState = buildState(now);
+      let afterState = buildState(now, playerId);
       const afterPts = afterState.scores[playerId].totalPoints;
       const gain = Math.max(0, afterPts - beforePts);
       let keyEarned = false;
+      let weeklyKeyEarned = false;
       let duoStretchBonus = false;
+      let needsRebuild = false;
 
-      if (status === 'completed' && (gain > 0 || stretchNewlyHit)) {
+      if ((effectiveStatus === 'completed' || (effectiveStatus === 'progress' && gain > 0)) && (gain > 0 || stretchNewlyHit)) {
         const blessing = afterState.world.activeBlessing;
         const springMult = blessing?.id === 'bl_spring_growth' ? 1.25 : 1.0;
         let dropGain = Math.round(gain * 3 * springMult);
@@ -852,31 +986,65 @@ const server = http.createServer(async (req, res) => {
         const msg = note
           ? `${note} (+${gain} pts${stretchTag})`
           : habit.kind === 'numeric'
-            ? `Logged ${Number(numericValue).toLocaleString()} ${habit.unit} (+${gain} pts${stretchTag})`
+            ? `Logged ${cleanNumeric.toLocaleString()} ${habit.unit} (+${gain} pts${stretchTag})`
             : `Cleared ${habit.title} (+${gain} pts)`;
         db.prepare(`
           INSERT INTO feed_events (id, type, actor_id, target_id, habit_id, checkin_id, text, photo_url, resolved, created_at)
           VALUES (?, 'checkin', ?, '', ?, ?, ?, ?, 0, ?)
         `).run(uid('f'), playerId, habitId, checkinId, msg, photoUrl, nowIso);
 
-        // Award Daily Chest Key if all player's habits are cleared today
-        const todayStr = formatDateLocal(now);
-        if (dateStr === todayStr) {
-          const playerRow = db.prepare('SELECT last_chest_key_date FROM players WHERE id = ?').get(playerId);
-          const myHabits = db.prepare(`SELECT id FROM habits WHERE active = 1 AND approval_status = 'approved' AND (owner_id = 'shared' OR owner_id = ?)`).all(playerId);
-          const clearedToday = db.prepare(`SELECT COUNT(DISTINCT habit_id) as c FROM checkins WHERE player_id = ? AND date_str = ? AND status = 'completed'`).get(playerId, todayStr).c;
-          if (myHabits.length > 0 && clearedToday >= myHabits.length && playerRow?.last_chest_key_date !== todayStr) {
-            db.prepare('UPDATE players SET chest_keys = chest_keys + 1, dewdrops = dewdrops + 15, last_chest_key_date = ? WHERE id = ?').run(todayStr, playerId);
-            keyEarned = true;
+        notifyPlayerPush(otherPlayer(playerId), `🌱 ${meName} grew their island!`, `${habit.title} (+${gain} pts${stretchTag})`).catch(() => {});
+        needsRebuild = true;
+      }
+
+      // Award Daily Chest Key if all player's DAILY habits are cleared today (weekly habits excluded!)
+      const todayStr = formatDateLocal(now);
+      const currentWeek = getWeekStart(todayStr);
+      if (effectiveStatus === 'completed' && dateStr === todayStr && habit.cadence === 'daily') {
+        const playerRow = db.prepare('SELECT last_chest_key_date FROM players WHERE id = ?').get(playerId);
+        const myDailyHabits = db.prepare(`
+          SELECT id FROM habits
+          WHERE active = 1 AND approval_status = 'approved' AND cadence = 'daily' AND (owner_id = 'shared' OR owner_id = ?)
+        `).all(playerId);
+        const clearedDailyToday = db.prepare(`
+          SELECT COUNT(DISTINCT c.habit_id) as c
+          FROM checkins c
+          JOIN habits h ON h.id = c.habit_id
+          WHERE c.player_id = ? AND c.date_str = ? AND c.status = 'completed'
+            AND h.active = 1 AND h.approval_status = 'approved' AND h.cadence = 'daily'
+            AND (h.owner_id = 'shared' OR h.owner_id = ?)
+        `).get(playerId, todayStr, playerId).c;
+        if (myDailyHabits.length > 0 && clearedDailyToday >= myDailyHabits.length && playerRow?.last_chest_key_date !== todayStr) {
+          db.prepare('UPDATE players SET chest_keys = chest_keys + 1, dewdrops = dewdrops + 15, last_chest_key_date = ? WHERE id = ?').run(todayStr, playerId);
+          keyEarned = true;
+          needsRebuild = true;
+        }
+      }
+
+      // Award Weekly Chest Key if all player's WEEKLY habits hit their targets for this week
+      if ((effectiveStatus === 'completed' || effectiveStatus === 'progress') && habit.cadence === 'weekly' && checkinWeek === currentWeek) {
+        const playerRow = db.prepare('SELECT last_weekly_chest_week FROM players WHERE id = ?').get(playerId);
+        const myWeeklyHabits = db.prepare(`
+          SELECT * FROM habits
+          WHERE active = 1 AND approval_status = 'approved' AND cadence = 'weekly' AND (owner_id = 'shared' OR owner_id = ?)
+        `).all(playerId);
+        if (myWeeklyHabits.length > 0 && playerRow?.last_weekly_chest_week !== currentWeek) {
+          const allCheckins = db.prepare('SELECT * FROM checkins WHERE player_id = ?').all(playerId);
+          const allWeeklyCleared = myWeeklyHabits.every((wh) => weeklyTargetHitInWeek(wh, playerId, currentWeek, allCheckins));
+          if (allWeeklyCleared) {
+            db.prepare('UPDATE players SET chest_keys = chest_keys + 1, dewdrops = dewdrops + 15, last_weekly_chest_week = ? WHERE id = ?').run(currentWeek, playerId);
+            weeklyKeyEarned = true;
+            needsRebuild = true;
           }
         }
+      }
 
-        notifyPlayerPush(otherPlayer(playerId), `🌱 ${meName} grew their island!`, `${habit.title} (+${gain} pts${stretchTag})`).catch(() => {});
-        afterState = buildState(now);
+      if (needsRebuild) {
+        afterState = buildState(now, playerId);
       }
 
       broadcastUpdate('checkin');
-      return sendJson(res, 200, { ok: true, gain, keyEarned, stretchHit: stretchNewlyHit, duoStretchBonus, state: afterState });
+      return sendJson(res, 200, { ok: true, gain, keyEarned, weeklyKeyEarned, stretchHit: stretchNewlyHit, duoStretchBonus, state: afterState });
     }
 
     // ---------- Mutual Pause Pact ----------
@@ -1279,40 +1447,73 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, dropReward, newlyUnlockedTransport, state: buildState() });
     }
 
-    // ---------- Double Down ----------
+    // ---------- Double Down (Weekly Single Daily Habit Bet, Blind Reveal at Mon 12:00 PM) ----------
     if (req.method === 'POST' && pathname === '/api/double-down') {
-      const { habitId, playerId, dateStr, action = 'toggle' } = await readJsonBody(req);
-      if (!habitId || !['p1', 'p2'].includes(playerId) || !dateStr) {
-        return sendJson(res, 400, { error: 'Missing habitId, playerId, or dateStr' });
+      const { habitId = '', playerId, weekStart: rawWeekStart = '', action = 'set' } = await readJsonBody(req);
+      if (!['p1', 'p2'].includes(playerId)) {
+        return sendJson(res, 400, { error: 'Invalid playerId' });
       }
-      const edit = getDateEditability(dateStr);
-      if (!edit.editable) return sendJson(res, 403, { error: `Date locked: ${edit.label}` });
+      const now = new Date();
+      const todayStr = formatDateLocal(now);
+      const currentWeek = getWeekStart(todayStr);
+      const nextWeek = addDays(currentWeek, 7);
+      const targetWeek = rawWeekStart || (getDoubleDownLockInfo(currentWeek, now).open ? currentWeek : nextWeek);
 
-      const weekStart = getWeekStart(dateStr);
-      const existing = db.prepare('SELECT id FROM double_downs WHERE habit_id = ? AND player_id = ? AND date_str = ?').get(habitId, playerId, dateStr);
-      const alreadyDone = db.prepare(`SELECT id FROM checkins WHERE habit_id = ? AND player_id = ? AND date_str = ? AND status = 'completed'`).get(habitId, playerId, dateStr);
-      if (alreadyDone && !existing) {
-        return sendJson(res, 400, { error: 'Activate Double Down before completing the habit!' });
+      const lockInfo = getDoubleDownLockInfo(targetWeek, now);
+      if (!lockInfo.open) {
+        return sendJson(res, 403, { error: `Double Down locked: ${lockInfo.label}` });
       }
 
-      if (existing && (action === 'cancel' || action === 'toggle')) {
-        db.prepare('DELETE FROM double_downs WHERE id = ?').run(existing.id);
-      } else if (!existing && (action === 'activate' || action === 'toggle')) {
-        const used = db.prepare('SELECT COUNT(*) as c FROM double_downs WHERE player_id = ? AND week_start = ?').get(playerId, weekStart).c;
-        if (used >= DOUBLE_DOWN_WEEKLY_TOKENS) {
-          return sendJson(res, 400, { error: `All ${DOUBLE_DOWN_WEEKLY_TOKENS} Double Down tokens used this week` });
+      const existing = db.prepare('SELECT * FROM double_downs WHERE player_id = ? AND week_start = ?').get(playerId, targetWeek);
+
+      if (action === 'cancel' || (action === 'toggle' && existing && existing.habit_id === habitId)) {
+        db.prepare('DELETE FROM double_downs WHERE player_id = ? AND week_start = ?').run(playerId, targetWeek);
+        broadcastUpdate('double_down');
+        return sendJson(res, 200, { ok: true, action: 'cancelled', weekStart: targetWeek, state: buildState(now, playerId) });
+      }
+
+      if (!habitId) {
+        return sendJson(res, 400, { error: 'Missing habitId' });
+      }
+      const habit = db.prepare(`SELECT * FROM habits WHERE id = ? AND active = 1 AND approval_status = 'approved'`).get(habitId);
+      if (!habit || !habitAppliesToPlayer(habit, playerId)) {
+        return sendJson(res, 404, { error: 'Approved habit not found for player' });
+      }
+      if (habit.cadence !== 'daily') {
+        return sendJson(res, 400, { error: 'Double Down applies to daily habits only (7/7 Mon–Sun).' });
+      }
+
+      // During the Monday morning grace window, disallow betting on a habit already completed on Monday
+      if (targetWeek === currentWeek && (!existing || existing.habit_id !== habitId)) {
+        const alreadyDoneMon = db.prepare(
+          `SELECT id FROM checkins WHERE habit_id = ? AND player_id = ? AND date_str = ? AND status = 'completed'`
+        ).get(habitId, playerId, currentWeek);
+        if (alreadyDoneMon) {
+          return sendJson(res, 400, { error: 'Commit your Double Down before completing that habit on Monday!' });
         }
-        db.prepare(`
-          INSERT INTO double_downs (id, habit_id, player_id, week_start, date_str, created_at)
-          VALUES (?, ?, ?, ?, ?, ?)
-        `).run(uid('dd'), habitId, playerId, weekStart, dateStr, new Date().toISOString());
+      }
+
+      db.prepare('DELETE FROM double_downs WHERE player_id = ? AND week_start = ?').run(playerId, targetWeek);
+      db.prepare(`
+        INSERT INTO double_downs (id, habit_id, player_id, week_start, date_str, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(uid('dd'), habitId, playerId, targetWeek, targetWeek, now.toISOString());
+
+      if (!existing) {
+        const meName = db.prepare('SELECT name FROM players WHERE id = ?').get(playerId)?.name || 'Player';
+        const wkLabel = targetWeek === currentWeek ? 'this week' : 'next week';
+        notifyPlayerPush(
+          otherPlayer(playerId),
+          `⚡ ${meName} locked in a Double Down!`,
+          `Committed for ${wkLabel} — blind reveal at Monday 12:00 PM!`
+        ).catch(() => {});
       }
 
       broadcastUpdate('double_down');
-      return sendJson(res, 200, { ok: true, state: buildState() });
+      return sendJson(res, 200, { ok: true, action: 'committed', weekStart: targetWeek, state: buildState(now, playerId) });
     }
 
-    // ---------- Daily Chest ----------
+    // ---------- Chest (Daily + Weekly Keys) ----------
     if (req.method === 'POST' && pathname === '/api/chest/open') {
       const { playerId } = await readJsonBody(req);
       if (!['p1', 'p2'].includes(playerId)) return sendJson(res, 400, { error: 'Invalid playerId' });
@@ -1320,7 +1521,7 @@ const server = http.createServer(async (req, res) => {
 
       const player = db.prepare('SELECT * FROM players WHERE id = ?').get(playerId);
       if (!player || (player.chest_keys || 0) <= 0) {
-        return sendJson(res, 400, { error: 'Clear all habits in a day to earn a Chest Key!' });
+        return sendJson(res, 400, { error: 'Sweep all daily habits in a day (or finish all weekly habits) to earn a Chest Key!' });
       }
 
       const unlocks = safeJsonParse(player.chest_unlocks_json, []);

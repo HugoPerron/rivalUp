@@ -5,7 +5,16 @@
  * Weekly Journey Transports, Zero-to-Explorer Avatars, and Countable Habit Stretch Goals.
  */
 
-import { addDays, getWeekStart, getWeekDates, parseDateLocal, formatDateLocal } from './scoring.mjs';
+import {
+  addDays,
+  getWeekStart,
+  getWeekDates,
+  parseDateLocal,
+  formatDateLocal,
+  isCumulativeWeeklyHabit,
+  getWeeklyNumericTotal,
+  weeklyTargetHitInWeek,
+} from './scoring.mjs';
 
 export const BRIDGE_SEGMENTS_REQUIRED = 5;
 export const MAX_BRIDGE_CRACKS = 3;
@@ -745,13 +754,10 @@ export function computeDuoWorldState({
   while (wkCursor <= currentWeek && wkGuard < 30) {
     wkGuard += 1;
     if (weeklyDuoHabits.length > 0) {
-      const dates = getWeekDates(wkCursor);
-      const allWeeklyHit = weeklyDuoHabits.every((h) => {
-        const target = Math.max(1, Number(h.target_count || 1));
-        const p1Cnt = dates.filter((d) => completedSet.has(`${h.id}|p1|${d}`)).length;
-        const p2Cnt = dates.filter((d) => completedSet.has(`${h.id}|p2|${d}`)).length;
-        return p1Cnt >= target && p2Cnt >= target;
-      });
+      const allWeeklyHit = weeklyDuoHabits.every((h) =>
+        weeklyTargetHitInWeek(h, 'p1', wkCursor, checkins) &&
+        weeklyTargetHitInWeek(h, 'p2', wkCursor, checkins)
+      );
       if (allWeeklyHit) keystonesEarned += 1;
     }
     wkCursor = addDays(wkCursor, 7);
@@ -827,9 +833,15 @@ export function computeWeeklyJourneyProgress({ playerId, weekStart, habits, chec
   }
 
   for (const h of weeklyHabits) {
-    const target = Math.max(1, Number(h.target_count || 1));
-    const cnt = dates.filter((d) => checkMap.has(`${h.id}|${d}`)).length;
-    nodes += Math.min(1, cnt / target) * 0.75;
+    if (isCumulativeWeeklyHabit(h)) {
+      const targetVal = Math.max(1, Number(h.target_value || 1));
+      const total = getWeeklyNumericTotal(h.id, playerId, weekStart, checkins);
+      nodes += Math.min(1, total / targetVal) * 0.75;
+    } else {
+      const target = Math.max(1, Number(h.target_count || 1));
+      const cnt = dates.filter((d) => checkMap.has(`${h.id}|${d}`)).length;
+      nodes += Math.min(1, cnt / target) * 0.75;
+    }
   }
 
   if (activeBlessing?.id === 'bl_starlight_stride') {

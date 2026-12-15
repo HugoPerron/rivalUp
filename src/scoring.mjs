@@ -9,8 +9,9 @@ export const DIFFICULTY_LABELS = { 1: 'Easy', 2: 'Medium', 3: 'Hard' };
 export const SHARED_BONUS_POINTS = 1;
 export const HOT_STREAK_BONUS_POINTS = 1;
 export const HOT_STREAK_MIN_DAYS = 3;
-export const DOUBLE_DOWN_PENALTY = -1;
-export const DOUBLE_DOWN_WEEKLY_TOKENS = 2;
+export const DOUBLE_DOWN_WIN_MULT = 4;
+export const DOUBLE_DOWN_LOSS_MULT = -2;
+export const DOUBLE_DOWN_WEEKLY_TOKENS = 1;
 export const PROOF_CHALLENGE_WEEKLY_TOKENS = 3;
 export const SIDE_QUEST_BONUS_POINTS = 4;
 export const DUO_FLAME_THRESHOLD_RATIO = 0.75;
@@ -43,7 +44,7 @@ export const MYSTERY_QUESTS = [
     id: 'high_roller',
     title: 'High Roller',
     emoji: '🎲',
-    description: 'Activate and successfully win a Double Down bet this week.',
+    description: 'Commit to a weekly Double Down bet and hit all 7 days.',
     bonus: SIDE_QUEST_BONUS_POINTS,
   },
   {
@@ -103,9 +104,9 @@ export const PRESTIGE_COLORS = [
     gradient: 'linear-gradient(135deg,#0F172A,#991B1B,#F97316)',
     rarity: 'epic',
     source: 'merit',
-    reqLabel: 'Land 5 Double Down bets',
-    check: (m) => m.doubleDownsWon >= 5,
-    progress: (m) => ({ cur: Math.min(m.doubleDownsWon, 5), target: 5 }),
+    reqLabel: 'Land 3 Double Down bets',
+    check: (m) => m.doubleDownsWon >= 3,
+    progress: (m) => ({ cur: Math.min(m.doubleDownsWon, 3), target: 3 }),
   },
   {
     id: 'p_sakura',
@@ -175,9 +176,9 @@ export const TITLES = [
     name: 'Double-Down Degenerate',
     rarity: 'epic',
     source: 'merit',
-    reqLabel: 'Win 5 Double Down bets',
-    check: (m) => m.doubleDownsWon >= 5,
-    progress: (m) => ({ cur: Math.min(m.doubleDownsWon, 5), target: 5 }),
+    reqLabel: 'Win 3 Double Down bets',
+    check: (m) => m.doubleDownsWon >= 3,
+    progress: (m) => ({ cur: Math.min(m.doubleDownsWon, 3), target: 3 }),
   },
   {
     id: 't_machine',
@@ -345,10 +346,41 @@ export function weeklySessionPoints(habit, sessionNumber) {
   return pool - per * (target - 1) + (total - pool);
 }
 
-// Daily countable habits earn half their points once at least 50% of the daily goal is logged.
+// Daily countable habits (and cumulative weekly countable habits) earn half their points at >= 50%.
 export const PARTIAL_CREDIT_RATIO = 0.5;
 
-function weeklyTargetHitInWeek(habit, playerId, weekStart, checkins) {
+// A weekly numeric habit with target_count === 1 accumulates numeric_value across all days of the week
+// (e.g., "Polish 30 minutes / week" -> 10 min Tue + 20 min Thu = 30/30 complete).
+export function isCumulativeWeeklyHabit(habit) {
+  return Boolean(
+    habit &&
+    habit.cadence === 'weekly' &&
+    habit.kind === 'numeric' &&
+    Math.max(1, Number(habit.target_count || 1)) === 1
+  );
+}
+
+export function getWeeklyNumericTotal(habitId, playerId, weekStart, checkins) {
+  const dates = new Set(getWeekDates(weekStart));
+  let total = 0;
+  for (const c of checkins) {
+    if (
+      c.habit_id === habitId &&
+      c.player_id === playerId &&
+      (c.status === 'progress' || c.status === 'completed') &&
+      dates.has(c.date_str)
+    ) {
+      total += Math.max(0, Number(c.numeric_value || 0));
+    }
+  }
+  return total;
+}
+
+export function weeklyTargetHitInWeek(habit, playerId, weekStart, checkins) {
+  if (isCumulativeWeeklyHabit(habit)) {
+    const targetVal = Math.max(1, Number(habit.target_value || 1));
+    return getWeeklyNumericTotal(habit.id, playerId, weekStart, checkins) >= targetVal;
+  }
   const dates = new Set(getWeekDates(weekStart));
   const target = Math.max(1, Number(habit.target_count || 1));
   let count = 0;
@@ -356,6 +388,40 @@ function weeklyTargetHitInWeek(habit, playerId, weekStart, checkins) {
     if (c.habit_id === habit.id && c.player_id === playerId && c.status === 'completed' && dates.has(c.date_str)) count += 1;
   }
   return count >= target;
+}
+
+export function getDoubleDownStakes(difficulty) {
+  const diffPts = DIFFICULTY_POINTS[difficulty] || 1;
+  return {
+    winBonus: diffPts * DOUBLE_DOWN_WIN_MULT,
+    lossPenalty: diffPts * DOUBLE_DOWN_LOSS_MULT,
+  };
+}
+
+export function isDoubleDownRevealed(weekStart, now = new Date()) {
+  const todayStr = formatDateLocal(now);
+  if (todayStr > weekStart) return true;
+  if (todayStr === weekStart && now.getHours() >= GRACE_PERIOD_NOON_HOUR) return true;
+  return false;
+}
+
+export function getDoubleDownLockInfo(targetWeekStart, now = new Date()) {
+  const todayStr = formatDateLocal(now);
+  const currentWeek = getWeekStart(todayStr);
+  const nextWeek = addDays(currentWeek, 7);
+  if (targetWeekStart === currentWeek) {
+    if (todayStr === currentWeek && now.getHours() < GRACE_PERIOD_NOON_HOUR) {
+      return { open: true, reason: 'monday_grace', label: 'Open until Mon 12:00 PM' };
+    }
+    return { open: false, reason: 'locked', label: 'Locked for this week' };
+  }
+  if (targetWeekStart === nextWeek) {
+    return { open: true, reason: 'advance_commit', label: 'Open until Mon 12:00 PM' };
+  }
+  if (targetWeekStart > nextWeek) {
+    return { open: false, reason: 'too_far', label: 'Opens next week' };
+  }
+  return { open: false, reason: 'past', label: 'Week already locked' };
 }
 
 export function calculatePlayerWeeklyBudget(habits, playerId, { includePending = false } = {}) {
@@ -392,11 +458,13 @@ export function scorePlayerWeek({
   doubleDowns,
   questId,
   weeklyBaseBudget = 40,
+  pausedDates = new Set(),
   now = new Date(),
 }) {
   const weekDates = getWeekDates(weekStart);
   const weekDateSet = new Set(weekDates);
   const todayStr = formatDateLocal(now);
+  const pausedSet = pausedDates instanceof Set ? pausedDates : new Set(pausedDates || []);
 
   const playerHabits = habits.filter(
     (h) => h.active && habitAppliesToPlayer(h, playerId) && h.approval_status === 'approved'
@@ -414,13 +482,10 @@ export function scorePlayerWeek({
     .filter((c) => c.player_id === playerId && weekDateSet.has(c.date_str) && habitById.has(c.habit_id))
     .sort((a, b) => a.date_str.localeCompare(b.date_str));
 
-  const ddMap = new Map();
-  const weekDDs = doubleDowns.filter((d) => d.player_id === playerId && d.week_start === weekStart);
-  for (const dd of weekDDs) {
-    ddMap.set(`${dd.habit_id}|${dd.date_str}`, dd);
-  }
+  const weekDD = (doubleDowns || []).find((d) => d.player_id === playerId && d.week_start === weekStart) || null;
 
   const weeklyCompletionCounts = new Map();
+  const weeklyNumericTotals = new Map();
   const weeklyStretchCounts = new Map();
   const perDay = {};
   for (const d of weekDates) {
@@ -450,6 +515,90 @@ export function scorePlayerWeek({
   for (const c of weekCheckins) {
     const habit = habitById.get(c.habit_id);
     if (!habit) continue;
+
+    // Cumulative weekly countable habit (e.g., "Polish 30 min / week", target_count === 1):
+    // Sums daily numeric logs across the week. Earns 50% of weekly value at >= 50% and the rest at 100%.
+    if (isCumulativeWeeklyHabit(habit)) {
+      if (c.status !== 'progress' && c.status !== 'completed') continue;
+      const loggedVal = Math.max(0, Number(c.numeric_value || 0));
+      if (loggedVal <= 0) continue;
+
+      const targetVal = Math.max(1, Number(habit.target_value || 1));
+      const halfTarget = targetVal * PARTIAL_CREDIT_RATIO;
+      const stretchVal = Number(habit.stretch_value || 0);
+      const totalBudget = habitWeeklyBudget(habit);
+      const halfPts = roundHalf(totalBudget / 2);
+      const finishPts = totalBudget - halfPts;
+      const isShared = habit.owner_id === 'shared';
+
+      const prevTotal = weeklyNumericTotals.get(habit.id) || 0;
+      const newTotal = prevTotal + loggedVal;
+      weeklyNumericTotals.set(habit.id, newTotal);
+
+      let earnedBase = 0;
+      let earnedShared = 0;
+      let earnedStreak = 0;
+      let earnedStretch = 0;
+      let stretchHit = false;
+      const crossedHalf = prevTotal < halfTarget && newTotal >= halfTarget;
+      const crossedFull = prevTotal < targetVal && newTotal >= targetVal;
+
+      if (crossedHalf) earnedBase += halfPts;
+      if (crossedFull) {
+        earnedBase += finishPts;
+        if (isShared) {
+          earnedShared = SHARED_BONUS_POINTS;
+          sharedHabitsCompleted += 1;
+        }
+        if (weeklyTargetHitInWeek(habit, playerId, addDays(weekStart, -7), checkins)) {
+          earnedStreak = WEEKLY_STREAK_BONUS_POINTS;
+        }
+      }
+      if (stretchVal > targetVal && prevTotal < stretchVal && newTotal >= stretchVal) {
+        stretchHit = true;
+        earnedStretch = 1;
+      }
+
+      const dayBucket = perDay[c.date_str];
+      const earnedTotal = earnedBase + earnedShared + earnedStreak + earnedStretch;
+      basePoints += earnedBase;
+      sharedBonus += earnedShared;
+      streakBonus += earnedStreak;
+      stretchBonus += earnedStretch;
+
+      dayBucket.basePoints += earnedBase;
+      dayBucket.sharedBonus += earnedShared;
+      dayBucket.streakBonus += earnedStreak;
+      dayBucket.stretchBonus += earnedStretch;
+      dayBucket.totalPoints += earnedTotal;
+      if (crossedFull) dayBucket.completedCount += 1;
+
+      if (earnedTotal > 0) {
+        dayBucket.items.push({
+          habitId: habit.id,
+          title: crossedFull ? habit.title : `${habit.title} (½)`,
+          kind: habit.kind,
+          isShared,
+          difficulty: habit.difficulty,
+          basePoints: earnedBase,
+          sharedBonus: earnedShared,
+          streakBonus: earnedStreak,
+          stretchBonus: earnedStretch,
+          stretchHit,
+          doubleDownDelta: 0,
+          totalPoints: earnedTotal,
+          streakLen: crossedFull ? 1 : 0,
+          withinWeeklyCap: true,
+          partial: !crossedFull,
+          numericValue: loggedVal,
+          weeklyTotal: newTotal,
+          note: c.note,
+          photoUrl: c.photo_url,
+          checkinId: c.id,
+        });
+      }
+      continue;
+    }
 
     // Partial credit: daily countable habit logged at >= 50% of its goal earns half the points.
     if (
@@ -496,7 +645,6 @@ export function scorePlayerWeek({
     let earnedShared = 0;
     let earnedStreak = 0;
     let earnedStretch = 0;
-    let earnedDD = 0;
     let streakLen = 0;
     let withinWeeklyCap = true;
     let stretchHit = false;
@@ -539,24 +687,16 @@ export function scorePlayerWeek({
 
     if (isShared) sharedHabitsCompleted += 1;
 
-    const ddKey = `${habit.id}|${c.date_str}`;
-    if (ddMap.has(ddKey) && withinWeeklyCap) {
-      earnedDD = diffPts;
-      doubleDownsWon += 1;
-    }
-
     basePoints += earnedBase;
     sharedBonus += earnedShared;
     streakBonus += earnedStreak;
     stretchBonus += earnedStretch;
-    doubleDownDelta += earnedDD;
 
     dayBucket.basePoints += earnedBase;
     dayBucket.sharedBonus += earnedShared;
     dayBucket.streakBonus += earnedStreak;
     dayBucket.stretchBonus += earnedStretch;
-    dayBucket.doubleDownDelta += earnedDD;
-    dayBucket.totalPoints += earnedBase + earnedShared + earnedStreak + earnedStretch + earnedDD;
+    dayBucket.totalPoints += earnedBase + earnedShared + earnedStreak + earnedStretch;
     dayBucket.completedCount += 1;
     dayBucket.items.push({
       habitId: habit.id,
@@ -569,8 +709,8 @@ export function scorePlayerWeek({
       streakBonus: earnedStreak,
       stretchBonus: earnedStretch,
       stretchHit,
-      doubleDownDelta: earnedDD,
-      totalPoints: earnedBase + earnedShared + earnedStreak + earnedStretch + earnedDD,
+      doubleDownDelta: 0,
+      totalPoints: earnedBase + earnedShared + earnedStreak + earnedStretch,
       streakLen,
       withinWeeklyCap,
       numericValue: c.numeric_value,
@@ -580,25 +720,76 @@ export function scorePlayerWeek({
     });
   }
 
-  // Missed Double Down penalties (-1 pt once that day locks after noon next day)
+  // Weekly single-habit Double Down (bet on 1 daily habit for 7/7 Mon-Sun):
+  // - Win (all non-paused required days fully completed): +4 Easy / +8 Med / +12 Hard (+difficulty * 4)
+  // - Miss (any non-paused required day locks at next-day noon without completion): -2 / -4 / -6 (-difficulty * 2)
+  // - Mutual Pause Pact days are excused; if all 7 days are paused, bet is void (0).
   const doubleDownStatuses = [];
-  for (const dd of weekDDs) {
-    const habit = habitById.get(dd.habit_id);
-    if (!habit) continue;
-    const isCompleted = completedSet.has(`${dd.habit_id}|${playerId}|${dd.date_str}`);
-    const editInfo = getDateEditability(dd.date_str, now);
-    if (isCompleted) {
-      doubleDownStatuses.push({ ...dd, status: 'won', delta: DIFFICULTY_POINTS[habit.difficulty] || 1 });
-    } else if (!editInfo.editable && dd.date_str <= todayStr) {
-      doubleDownDelta += DOUBLE_DOWN_PENALTY;
-      doubleDownsLost += 1;
-      if (perDay[dd.date_str]) {
-        perDay[dd.date_str].doubleDownDelta += DOUBLE_DOWN_PENALTY;
-        perDay[dd.date_str].totalPoints += DOUBLE_DOWN_PENALTY;
+  let doubleDown = null;
+  if (weekDD) {
+    const habit = habitById.get(weekDD.habit_id);
+    if (habit && habit.cadence === 'daily') {
+      const stakes = getDoubleDownStakes(habit.difficulty);
+      const requiredDates = [];
+      const days = weekDates.map((d) => {
+        const paused = pausedSet.has(d);
+        const notApplicable = Boolean(habit.effective_from && habit.effective_from > d);
+        const completed = completedSet.has(`${habit.id}|${playerId}|${d}`);
+        const editInfo = getDateEditability(d, now);
+        const missed = !paused && !notApplicable && !completed && !editInfo.editable && d <= todayStr;
+        if (!paused && !notApplicable) requiredDates.push(d);
+        const state = paused ? 'paused' : notApplicable ? 'na' : completed ? 'completed' : missed ? 'missed' : 'pending';
+        return { date: d, state };
+      });
+
+      const daysRequired = requiredDates.length;
+      const daysCompleted = requiredDates.filter((d) => completedSet.has(`${habit.id}|${playerId}|${d}`)).length;
+      const firstMissedDate = requiredDates.find((d) => {
+        const completed = completedSet.has(`${habit.id}|${playerId}|${d}`);
+        const editInfo = getDateEditability(d, now);
+        return !completed && !editInfo.editable && d <= todayStr;
+      });
+
+      let status = 'pending';
+      let delta = 0;
+      if (daysRequired === 0) {
+        status = 'void';
+      } else if (firstMissedDate) {
+        status = 'lost';
+        delta = stakes.lossPenalty;
+        doubleDownDelta += delta;
+        doubleDownsLost = 1;
+        if (perDay[firstMissedDate]) {
+          perDay[firstMissedDate].doubleDownDelta += delta;
+          perDay[firstMissedDate].totalPoints += delta;
+        }
+      } else if (daysCompleted === daysRequired) {
+        status = 'won';
+        delta = stakes.winBonus;
+        doubleDownDelta += delta;
+        doubleDownsWon = 1;
+        const winDate = requiredDates[requiredDates.length - 1];
+        if (perDay[winDate]) {
+          perDay[winDate].doubleDownDelta += delta;
+          perDay[winDate].totalPoints += delta;
+        }
       }
-      doubleDownStatuses.push({ ...dd, status: 'lost', delta: DOUBLE_DOWN_PENALTY });
-    } else {
-      doubleDownStatuses.push({ ...dd, status: 'pending', delta: 0 });
+
+      doubleDown = {
+        ...weekDD,
+        habitTitle: habit.title,
+        habitEmoji: habit.emoji,
+        difficulty: habit.difficulty,
+        winBonus: stakes.winBonus,
+        lossPenalty: stakes.lossPenalty,
+        status,
+        delta,
+        daysCompleted,
+        daysRequired,
+        days,
+        revealed: isDoubleDownRevealed(weekStart, now),
+      };
+      doubleDownStatuses.push(doubleDown);
     }
   }
 
@@ -640,10 +831,11 @@ export function scorePlayerWeek({
     baseCompletionPct,
     hitDuoThreshold,
     sharedHabitsCompleted,
-    doubleDownsUsed: weekDDs.length,
-    doubleDownsRemaining: Math.max(0, DOUBLE_DOWN_WEEKLY_TOKENS - weekDDs.length),
+    doubleDownsUsed: doubleDown ? 1 : 0,
+    doubleDownsRemaining: Math.max(0, DOUBLE_DOWN_WEEKLY_TOKENS - (doubleDown ? 1 : 0)),
     doubleDownsWon,
     doubleDownsLost,
+    doubleDown,
     doubleDownStatuses,
     quest: { ...quest, ...questEval },
     perDay,
@@ -965,6 +1157,7 @@ export function buildHeatmapDays({
   doubleDowns,
   weeksMap,
   weeklyBaseBudget,
+  pausedDates = new Set(),
   now = new Date(),
 }) {
   const days = {};
@@ -983,6 +1176,7 @@ export function buildHeatmapDays({
       doubleDowns,
       questId,
       weeklyBaseBudget,
+      pausedDates,
       now,
     });
     const s2 = scorePlayerWeek({
@@ -993,6 +1187,7 @@ export function buildHeatmapDays({
       doubleDowns,
       questId,
       weeklyBaseBudget,
+      pausedDates,
       now,
     });
 
@@ -1037,4 +1232,4 @@ export function buildHeatmapDays({
   }
 
   return days;
-} 
+}

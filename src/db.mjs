@@ -53,6 +53,7 @@ export function openDatabase(dbPath) {
       dewdrops INTEGER NOT NULL DEFAULT 0,
       chest_keys INTEGER NOT NULL DEFAULT 0,
       last_chest_key_date TEXT NOT NULL DEFAULT '',
+      last_weekly_chest_week TEXT NOT NULL DEFAULT '',
       placed_decor_json TEXT NOT NULL DEFAULT '[]',
       chest_unlocks_json TEXT NOT NULL DEFAULT '[]',
       owned_variants_json TEXT NOT NULL DEFAULT '["roof_default","bal_default","rock_default","wat_default"]',
@@ -206,6 +207,7 @@ export function openDatabase(dbPath) {
   addColumnSafe(db, 'players', 'dewdrops INTEGER NOT NULL DEFAULT 0');
   addColumnSafe(db, 'players', 'chest_keys INTEGER NOT NULL DEFAULT 0');
   addColumnSafe(db, 'players', "last_chest_key_date TEXT NOT NULL DEFAULT ''");
+  addColumnSafe(db, 'players', "last_weekly_chest_week TEXT NOT NULL DEFAULT ''");
   addColumnSafe(db, 'players', "placed_decor_json TEXT NOT NULL DEFAULT '[]'");
   addColumnSafe(db, 'players', "chest_unlocks_json TEXT NOT NULL DEFAULT '[]'");
   addColumnSafe(db, 'players', `owned_variants_json TEXT NOT NULL DEFAULT '["roof_default","bal_default","rock_default","wat_default"]'`);
@@ -275,8 +277,8 @@ export function openDatabase(dbPath) {
   );
   rebuildIfLegacyNotNull(
     'players',
-    ['id', 'name', 'color_id', 'color', 'title_id', 'dewdrops', 'chest_keys', 'last_chest_key_date', 'placed_decor_json', 'chest_unlocks_json', 'owned_variants_json', 'equipped_variants_json', 'approved_season', 'avatar_loadout_json', 'avatar_unlocks_json', 'completed_treks', 'summit_claimed_week', 'personal_season_decor_json'],
-    `CREATE TABLE players (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT 'Player', color_id TEXT NOT NULL DEFAULT 'c_blue', color TEXT NOT NULL DEFAULT '#3B82F6', title_id TEXT NOT NULL DEFAULT 't_rookie', dewdrops INTEGER NOT NULL DEFAULT 0, chest_keys INTEGER NOT NULL DEFAULT 0, last_chest_key_date TEXT NOT NULL DEFAULT '', placed_decor_json TEXT NOT NULL DEFAULT '[]', chest_unlocks_json TEXT NOT NULL DEFAULT '[]', owned_variants_json TEXT NOT NULL DEFAULT '["roof_default","bal_default","rock_default","wat_default"]', equipped_variants_json TEXT NOT NULL DEFAULT '{"roof":"roof_default","balloon":"bal_default","rock":"rock_default","water":"wat_default"}', approved_season INTEGER NOT NULL DEFAULT 1, avatar_loadout_json TEXT NOT NULL DEFAULT '', avatar_unlocks_json TEXT NOT NULL DEFAULT '[]', completed_treks INTEGER NOT NULL DEFAULT 0, summit_claimed_week TEXT NOT NULL DEFAULT '', personal_season_decor_json TEXT NOT NULL DEFAULT '[]');`
+    ['id', 'name', 'color_id', 'color', 'title_id', 'dewdrops', 'chest_keys', 'last_chest_key_date', 'last_weekly_chest_week', 'placed_decor_json', 'chest_unlocks_json', 'owned_variants_json', 'equipped_variants_json', 'approved_season', 'avatar_loadout_json', 'avatar_unlocks_json', 'completed_treks', 'summit_claimed_week', 'personal_season_decor_json'],
+    `CREATE TABLE players (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT 'Player', color_id TEXT NOT NULL DEFAULT 'c_blue', color TEXT NOT NULL DEFAULT '#3B82F6', title_id TEXT NOT NULL DEFAULT 't_rookie', dewdrops INTEGER NOT NULL DEFAULT 0, chest_keys INTEGER NOT NULL DEFAULT 0, last_chest_key_date TEXT NOT NULL DEFAULT '', last_weekly_chest_week TEXT NOT NULL DEFAULT '', placed_decor_json TEXT NOT NULL DEFAULT '[]', chest_unlocks_json TEXT NOT NULL DEFAULT '[]', owned_variants_json TEXT NOT NULL DEFAULT '["roof_default","bal_default","rock_default","wat_default"]', equipped_variants_json TEXT NOT NULL DEFAULT '{"roof":"roof_default","balloon":"bal_default","rock":"rock_default","water":"wat_default"}', approved_season INTEGER NOT NULL DEFAULT 1, avatar_loadout_json TEXT NOT NULL DEFAULT '', avatar_unlocks_json TEXT NOT NULL DEFAULT '[]', completed_treks INTEGER NOT NULL DEFAULT 0, summit_claimed_week TEXT NOT NULL DEFAULT '', personal_season_decor_json TEXT NOT NULL DEFAULT '[]');`
   );
   rebuildIfLegacyNotNull(
     'habits',
@@ -603,9 +605,9 @@ export function seedDemoData(db, now = new Date()) {
     INSERT INTO double_downs (id, habit_id, player_id, week_start, date_str, created_at)
     VALUES (?, ?, ?, ?, ?, ?)
   `);
-  insDD.run(uid('dd'), 'h_shared_gym', 'p1', weekStarts[0], addDays(weekStarts[0], 4), nowIso);
-  insDD.run(uid('dd'), 'h_shared_gym', 'p2', weekStarts[1], addDays(weekStarts[1], 4), nowIso);
-  insDD.run(uid('dd'), 'h_shared_gym', 'p1', weekStarts[2], addDays(weekStarts[2], 2), nowIso);
+  insDD.run(uid('dd'), 'h_shared_steps', 'p1', weekStarts[0], weekStarts[0], nowIso);
+  insDD.run(uid('dd'), 'h_shared_steps', 'p2', weekStarts[1], weekStarts[1], nowIso);
+  insDD.run(uid('dd'), 'h_shared_steps', 'p1', weekStarts[2], weekStarts[2], nowIso);
 
   const insMs = db.prepare(`
     INSERT INTO milestones (id, target_weeks, title, reward, claimed) VALUES (?, ?, ?, ?, ?)
@@ -646,7 +648,7 @@ export function seedFreshData(db, now = new Date()) {
   for (const pid of ['p1', 'p2']) {
     db.prepare(`
       UPDATE players
-      SET title_id = 't_rookie', dewdrops = 0, chest_keys = 0, last_chest_key_date = '',
+      SET title_id = 't_rookie', dewdrops = 0, chest_keys = 0, last_chest_key_date = '', last_weekly_chest_week = '',
           placed_decor_json = '[]', chest_unlocks_json = '[]',
           owned_variants_json = ?, equipped_variants_json = ?, approved_season = 1,
           avatar_loadout_json = ?, avatar_unlocks_json = '[]',
